@@ -1,0 +1,55 @@
+[build-system]
+requires = ['setuptools>=61', 'setuptools-scm>=8']
+build-backend = 'setuptools.build_meta'
+[tool.setuptools_scm]
+[tool.setuptools]
+py-modules = ['webmerge']
+
+[project]
+name = 'webmerge'
+dynamic = ['version']
+authors = [{name = "Casper da Costa-Luis", email = 'casper.dcl@physics.org'}]
+description = "Browser-based git mergetool/difftool"
+readme = 'README.md'
+license = {text = 'MPL-2.0'}
+requires-python = '>=3.10'
+keywords = ["git", "mergetool", "difftool", "merge", "diff"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Software Development :: Version Control",
+]
+
+[project.optional-dependencies]
+dev = ['pytest>=7']
+
+[project.scripts]
+webmerge = 'webmerge:main'
+
+[tool.bandit]
+exclude_dirs = ['tests']
+skips = ['B404']
+
+[tool.flake8]
+max_line_length = 99
+exclude = ['.git', '__pycache__', 'build', 'dist', '.eggs']
+
+[tool.yapf]
+spaces_before_comment = 2
+arithmetic_precedence_indication = true
+allow_split_before_dict_value = false
+coalesce_brackets = true
+column_limit = 99
+each_dict_entry_on_separate_line = false
+space_between_ending_comma_and_closing_bracket = false
+split_before_named_assigns = false
+split_before_closing_bracket = false
+blank_line_before_nested_class_or_def = false
+
+[tool.isort]
+line_length = 99
+known_first_party = ['webmerge', 'tests']
+
+[tool.pytest.ini_options]
+testpaths = ['tests']
+addopts = "-v --tb=short -rxs -W=error --durations=5"

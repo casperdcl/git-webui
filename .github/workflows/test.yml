@@ -1,0 +1,47 @@
+name: ci
+on:
+  push:
+  pull_request:
+  schedule: [{cron: '3 2 1 * *'}]  # M H d m w (monthly at 2:03)
+jobs:
+  test:
+    if: github.event_name != 'pull_request' || !contains('OWNER,MEMBER,COLLABORATOR', github.event.pull_request.author_association)
+    strategy:
+      matrix:
+        python: ['3.10', '3.x']
+        os: [ubuntu]
+        include: [{os: macos, python: '3.x'}, {os: windows, python: '3.x'}]
+    runs-on: ${{ matrix.os }}-latest
+    timeout-minutes: 5
+    defaults: {run: {shell: bash}}
+    steps:
+    - uses: actions/checkout@v7
+      with: {fetch-depth: 0}
+    - uses: actions/setup-python@v7
+      with:
+        python-version: ${{ matrix.python }}
+    - run: pip install -e .[dev]
+    - run: pytest --cov-report=xml --cov-report=term
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions: {contents: write, id-token: write, packages: write}
+    steps:
+    - uses: actions/checkout@v7
+      with: {fetch-depth: 0}
+    - uses: actions/setup-python@v7
+      with: {python-version: '3.x'}
+    - id: dist
+      uses: casperdcl/deploy-pypi@v3
+      with:
+        build: true
+        upload: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags') }}
+    - if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags')
+      name: gh release create --draft
+      run: |
+        changelog=$(git log --pretty='format:%d%n- %s%n%b---' $(git tag --sort=v:refname | tail -n2 | head -n1)..HEAD)
+        tag="${GITHUB_REF#refs/tags/}"
+        gh release create --title "webmerge $tag stable" --draft --notes "$changelog" "$tag" dist/${{ steps.dist.outputs.whl }}
+      env:
+        GH_TOKEN: ${{ github.token }}
