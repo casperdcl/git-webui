@@ -69,7 +69,8 @@ require(['vs/editor/editor.main'], async () => {
     sticky: false, fold: true, brackets: true, lines: 'on', resize: true, persist: true},
     JSON.parse(localStorage.getItem('webmerge.opts') || '{}'));
   const allEditors = [], diffEditors = [];
-  const editorOpts = () => ({automaticLayout: true, quickSuggestions: {other: false, comments: false, strings: false},
+  const editorOpts = () => ({automaticLayout: true, wordWrap: opts.wrap ? 'on' : 'off',
+    diffWordWrap: opts.wrap ? 'on' : 'inherit', quickSuggestions: {other: false, comments: false, strings: false},
     suggestions: {showStatusBar: false}});
   const applyOptions = () => {
     for (const e of allEditors) e.updateOptions(editorOpts());
