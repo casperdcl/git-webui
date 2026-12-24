@@ -73,14 +73,16 @@ require(['vs/editor/editor.main'], async () => {
     suggestions: {showStatusBar: false}});
   const applyOptions = () => {
     for (const e of allEditors) e.updateOptions(editorOpts());
-    for (const e of diffEditors) e.updateOptions({hideUnchangedRegions: {enabled: opts.hide,
+    for (const e of diffEditors) e.updateOptions({renderSideBySide: opts.view === 'side',
+      useInlineViewWhenSpaceIsLimited: opts.view === 'inline', hideUnchangedRegions: {enabled: opts.hide,
       contextLineCount: opts.context, minimumLineCount: 10, revealLineCount: 10}});
   };
   const saveOpts = () => { if (opts.persist) localStorage.setItem('webmerge.opts', JSON.stringify(opts));
     else localStorage.removeItem('webmerge.opts'); };
   const mkDiff = (id, a, b, editable = false) => {
     const e = monaco.editor.createDiffEditor(document.getElementById(id),
-      {originalEditable: false, modifiedEditable: editable, ...editorOpts(), renderSideBySide: true,
+      {originalEditable: false, modifiedEditable: editable, ...editorOpts(),
+       renderSideBySide: opts.view === 'side', useInlineViewWhenSpaceIsLimited: opts.view === 'inline',
        hideUnchangedRegions: {enabled: opts.hide, contextLineCount: opts.context,
          minimumLineCount: 10, revealLineCount: 10}});
     e.setModel({original: monaco.editor.createModel(a, lang), modified: monaco.editor.createModel(b, lang)});
