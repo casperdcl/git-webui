@@ -70,7 +70,10 @@ require(['vs/editor/editor.main'], async () => {
     JSON.parse(localStorage.getItem('webmerge.opts') || '{}'));
   const allEditors = [], diffEditors = [];
   const editorOpts = () => ({automaticLayout: true, wordWrap: opts.wrap ? 'on' : 'off',
-    diffWordWrap: opts.wrap ? 'on' : 'inherit', quickSuggestions: {other: false, comments: false, strings: false},
+    diffWordWrap: opts.wrap ? 'on' : 'inherit', minimap: {enabled: opts.minimap},
+    stickyScroll: {enabled: opts.sticky}, folding: opts.fold,
+    bracketPairColorization: {enabled: opts.brackets}, lineNumbers: opts.lines,
+    enableSplitViewResizing: opts.resize, quickSuggestions: {other: false, comments: false, strings: false},
     suggestions: {showStatusBar: false}});
   const applyOptions = () => {
     for (const e of allEditors) e.updateOptions(editorOpts());
