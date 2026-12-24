@@ -1,3 +1,4 @@
+import json
 import os
 import queue
 import re
@@ -132,6 +133,27 @@ def test_merge_save_with_markers_409(tmp_path):
         assert post(url, '/save', b'resolved\n', token='auto') == 'ok'
     assert proc.wait(timeout=10) == 0
     assert paths['merged'].read_text() == 'resolved\n'
+
+
+def test_multi_dir(tmp_path):
+    left, right = tmp_path / 'left', tmp_path / 'right'
+    (left / 'sub').mkdir(parents=True)
+    (right / 'sub').mkdir(parents=True)
+    (left / 'changed.txt').write_text('old\n')
+    (right / 'changed.txt').write_text('new\n')
+    (left / 'same.txt').write_text('same\n')
+    (right / 'same.txt').write_text('same\n')
+    (right / 'added.txt').write_text('added\n')
+    (left / 'sub' / 'gone.txt').write_text('gone\n')
+    with serve(left, right) as (proc, url):
+        assert json.loads(get(url, '/files')) == [
+            {'name': 'added.txt', 'status': 'added'},
+            {'name': 'changed.txt', 'status': 'modified'},
+            {'name': 'sub/gone.txt', 'status': 'deleted'}]
+        assert get(url, '/file/left/changed.txt') == 'old\n'
+        assert get(url, '/file/right/changed.txt') == 'new\n'
+        assert get(url, '/file/right/added.txt') == 'added\n'
+        assert post(url, '/exit', token='auto') == 'ok'
 
 
 def test_diff_mode(tmp_path):

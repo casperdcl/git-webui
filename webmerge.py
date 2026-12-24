@@ -6,6 +6,7 @@ Usage:
   webmerge LEFT RIGHT                # git difftool
 """
 import difflib
+import json
 import os
 import secrets
 import shutil
@@ -16,6 +17,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
 LANGS = {
     '.py': 'python', '.js': 'javascript', '.mjs': 'javascript', '.ts': 'typescript',
@@ -49,7 +51,7 @@ main h2{margin:0;padding:4px 8px;font-size:12px;background:var(--pane,#eee)}@med
 <label><input type=checkbox id=opt-resize checked> Resize panes</label><label><input type=checkbox id=opt-persist checked> Remember settings</label>
 <span id=status></span></header>
 <main>
-<div id=diff-pane hidden><div class=ed id=diff></div></div>
+<div id=diff-pane hidden><div id=multi-bar hidden><select id=files></select><span id=file-status></span></div><div class=ed id=diff></div></div>
 <div class=row id=merge-panes>
 <div><h2>BASE ↔ LOCAL</h2><div class=ed id=local-diff></div></div>
 <div><h2>BASE ↔ REMOTE</h2><div class=ed id=remote-diff></div></div>
@@ -99,7 +101,22 @@ require(['vs/editor/editor.main'], async () => {
   bind('opt-wrap', 'wrap'); bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky');
   bind('opt-fold', 'fold'); bind('opt-brackets', 'brackets'); bind('opt-lines', 'lines');
   bind('opt-resize', 'resize'); bind('opt-persist', 'persist');
-  if ('__MODE__' === 'diff') {
+  if ('__MODE__' === 'multi') {
+    document.getElementById('merge-controls').hidden = true;
+    document.getElementById('result-pane').hidden = true;
+    document.getElementById('save').hidden = true;
+    document.getElementById('diff-pane').hidden = false;
+    document.getElementById('multi-bar').hidden = false;
+    const files = JSON.parse(await (await fetch('/files')).text());
+    const sel = document.getElementById('files');
+    for (const f of files) { const o = document.createElement('option'); o.value = f.name; o.textContent = f.name + ' (' + f.status + ')'; sel.appendChild(o); }
+    const diff = mkDiff('diff', '', '', false);
+    const show = async () => { const name = encodeURIComponent(sel.value);
+      diff.setModel({original: monaco.editor.createModel(await get('/file/left/' + name), lang),
+                     modified: monaco.editor.createModel(await get('/file/right/' + name), lang)});
+      document.getElementById('file-status').textContent = sel.value; };
+    sel.onchange = show; show();
+  } else if ('__MODE__' === 'diff') {
     document.getElementById('merge-controls').hidden = true;
     document.getElementById('merge-panes').hidden = true;
     document.getElementById('result-pane').hidden = true;
@@ -216,7 +233,11 @@ def auto_merge(base, local, remote):
 
 def main():
     argv = sys.argv
-    if len(argv) == 3:
+    if len(argv) == 3 and Path(argv[1]).is_dir() and Path(argv[2]).is_dir():
+        mode = 'multi'
+        left, right = map(Path, argv[1:])
+        paths = {'left': left, 'right': right}
+    elif len(argv) == 3:
         mode = 'diff'
         left, right = map(Path, argv[1:])
         paths = {'left': left, 'right': right}
@@ -227,15 +248,38 @@ def main():
     else:
         print(__doc__, file=sys.stderr)
         return 2
-    try:
-        texts = {name: read(p) for name, p in paths.items()}
-    except ValueError as e:
-        print(f'webmerge: {e}', file=sys.stderr)
-        return 2
-    if mode == 'merge':
-        texts['merged'] = auto_merge(texts['base'], texts['local'], texts['remote'])
-    anchor = paths.get('merged') or paths['right']  # language from the output/newer file
-    lang = guess_lang(anchor, texts['merged' if mode == 'merge' else 'right'])
+    if mode == 'multi':
+        texts = {}
+        for side, root in (('left', left), ('right', right)):
+            for p in root.rglob('*'):
+                if p.is_file():
+                    texts.setdefault(p.relative_to(root).as_posix(), {})[side] = p
+        for rel in sorted(texts):
+            try:
+                sides = {side: read(p) for side, p in texts[rel].items()}
+            except ValueError:
+                del texts[rel]  # binary / non-UTF-8
+                continue
+            if len(sides) == 1 or sides.get('left') != sides.get('right'):
+                texts[rel] = sides
+            else:
+                del texts[rel]
+        if not texts:
+            print('webmerge: no differing files', file=sys.stderr)
+            return 2
+        rel0 = next(iter(texts))
+        lang = guess_lang(rel0, next(iter(texts[rel0].values())))
+        anchor = right
+    else:
+        try:
+            texts = {name: read(p) for name, p in paths.items()}
+        except ValueError as e:
+            print(f'webmerge: {e}', file=sys.stderr)
+            return 2
+        if mode == 'merge':
+            texts['merged'] = auto_merge(texts['base'], texts['local'], texts['remote'])
+        anchor = paths.get('merged') or paths['right']  # language from the output/newer file
+        lang = guess_lang(anchor, texts['merged' if mode == 'merge' else 'right'])
     last_ping = None  # idle-exit only after the page has pinged once
     saved = False
     token = secrets.token_urlsafe(16)
@@ -260,6 +304,15 @@ def main():
                 self.end_headers()
                 html = HTML.replace('__MODE__', mode).replace('__TOKEN__', token)
                 self.wfile.write(html.encode())
+            elif mode == 'multi' and self.path == '/files':
+                self.send_text(json.dumps([
+                    {'name': rel,
+                     'status': ('modified' if len(sides) == 2
+                                else 'added' if 'right' in sides else 'deleted')}
+                    for rel, sides in sorted(texts.items())]))
+            elif mode == 'multi' and self.path.startswith(('/file/left/', '/file/right/')):
+                _, _, side, rel = self.path.split('/', 3)
+                self.send_text(texts.get(unquote(rel), {}).get(side, ''))
             elif self.path.startswith('/file/') and self.path[6:] in texts:
                 self.send_text(texts[self.path[6:]])
             elif self.path == '/lang':
