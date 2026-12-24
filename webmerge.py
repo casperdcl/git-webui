@@ -39,7 +39,7 @@ main h2{margin:0;padding:4px 8px;font-size:12px;background:var(--pane,#eee)}@med
 .ed{flex:1;min-height:0}.row{display:flex;flex:1;min-height:0}.row>div{flex:1;min-height:0}
 #result-pane,#diff-pane{flex:1}</style>
 <header><b>webmerge</b>
-<span id=merge-controls><button id=local>Use LOCAL</button><button id=remote>Use REMOTE</button></span><button id=save>Save &amp; Exit</button><button id=exit>Exit without Saving</button>
+<span id=merge-controls><button id=local>Use LOCAL</button><button id=remote>Use REMOTE</button><button id=take-local>Take LOCAL hunk</button><button id=take-remote>Take REMOTE hunk</button></span><button id=save>Save &amp; Exit</button><button id=exit>Exit without Saving</button>
 <label>View <select id=opt-view><option value=side>Side by side</option><option value=inline>Inline</option></select></label>
 <label><input type=checkbox id=opt-hide> Hide unchanged</label><label>Context <input type=number id=opt-context min=0 max=50 value=3></label>
 <label><input type=checkbox id=opt-wrap> Wrap</label><label><input type=checkbox id=opt-minimap> Minimap</label>
@@ -114,7 +114,22 @@ require(['vs/editor/editor.main'], async () => {
   } else {
     const [b, l, r, m] = await Promise.all([get('/file/base'), get('/file/local'), get('/file/remote'), get('/file/merged')]);
     const localDiff = mkDiff('local-diff', b, l), remoteDiff = mkDiff('remote-diff', b, r);
-    const result = monaco.editor.create(document.getElementById('result'), {value: m, language: lang, automaticLayout: true});
+    const result = monaco.editor.create(document.getElementById('result'),
+      {value: m, language: lang, ...editorOpts()});
+    allEditors.push(result);
+    const takeHunk = async (diffEditor, side) => {  // splice the current change's side into RESULT
+      const changes = await diffEditor.getLineChanges();
+      if (!changes?.length) { document.getElementById('status').textContent = 'No changes to take'; return; }
+      const pos = diffEditor.getOriginalEditor().getPosition()?.lineNumber ?? 1;
+      const change = changes.find(c => pos >= c.originalRange.startLineNumber && pos <= c.originalRange.endLineNumber) || changes[0];
+      const baseLines = b.split('\n').slice(change.originalRange.startLineNumber - 1, change.originalRange.endLineNumber);
+      const sideLines = (side === 'local' ? l : r).split('\n').slice(change.modifiedRange.startLineNumber - 1, change.modifiedRange.endLineNumber);
+      const text = result.getValue(), at = text.indexOf(baseLines.join('\n'));
+      if (at < 0) { document.getElementById('status').textContent = 'Hunk not found in RESULT (already edited?)'; return; }
+      result.setValue(text.slice(0, at) + sideLines.join('\n') + text.slice(at + baseLines.join('\n').length));
+    };
+    document.getElementById('take-local').onclick = () => takeHunk(localDiff, 'local');
+    document.getElementById('take-remote').onclick = () => takeHunk(remoteDiff, 'remote');
     // Sync the two BASE panes with each other (each DiffEditor already syncs its own pair).
     let syncing = false;
     const sync = (from, to) => { if (syncing) return; syncing = true;
