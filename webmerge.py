@@ -39,7 +39,15 @@ main h2{margin:0;padding:4px 8px;font-size:12px;background:var(--pane,#eee)}@med
 .ed{flex:1;min-height:0}.row{display:flex;flex:1;min-height:0}.row>div{flex:1;min-height:0}
 #result-pane,#diff-pane{flex:1}</style>
 <header><b>webmerge</b>
-<span id=merge-controls><button id=local>Use LOCAL</button><button id=remote>Use REMOTE</button></span><button id=save>Save &amp; Exit</button><button id=exit>Exit without Saving</button><span id=status></span></header>
+<span id=merge-controls><button id=local>Use LOCAL</button><button id=remote>Use REMOTE</button></span><button id=save>Save &amp; Exit</button><button id=exit>Exit without Saving</button>
+<label>View <select id=opt-view><option value=side>Side by side</option><option value=inline>Inline</option></select></label>
+<label><input type=checkbox id=opt-hide> Hide unchanged</label><label>Context <input type=number id=opt-context min=0 max=50 value=3></label>
+<label><input type=checkbox id=opt-wrap> Wrap</label><label><input type=checkbox id=opt-minimap> Minimap</label>
+<label><input type=checkbox id=opt-sticky> Sticky scroll</label><label><input type=checkbox id=opt-fold checked> Folding</label>
+<label><input type=checkbox id=opt-brackets checked> Brackets</label>
+<label>Line numbers <select id=opt-lines><option value=on>On</option><option value=off>Off</option><option value=relative>Relative</option></select></label>
+<label><input type=checkbox id=opt-resize checked> Resize panes</label><label><input type=checkbox id=opt-persist checked> Remember settings</label>
+<span id=status></span></header>
 <main>
 <div id=diff-pane hidden><div class=ed id=diff></div></div>
 <div class=row id=merge-panes>
@@ -57,11 +65,28 @@ require(['vs/editor/editor.main'], async () => {
   applyTheme(); scheme.addEventListener('change', applyTheme);
   const lang = await (await fetch('/lang')).text();
   const get = async p => await (await fetch(p)).text();
-  const diffOpts = {renderSideBySide: true, originalEditable: false, modifiedEditable: false,
-                    automaticLayout: true, useInlineViewWhenSpaceIsLimited: false};
+  const opts = Object.assign({view: 'side', hide: false, context: 3, wrap: false, minimap: false,
+    sticky: false, fold: true, brackets: true, lines: 'on', resize: true, persist: true},
+    JSON.parse(localStorage.getItem('webmerge.opts') || '{}'));
+  const allEditors = [], diffEditors = [];
+  const editorOpts = () => ({automaticLayout: true, quickSuggestions: {other: false, comments: false, strings: false},
+    suggestions: {showStatusBar: false}});
+  const applyOptions = () => { for (const e of allEditors) e.updateOptions(editorOpts()); };
+  const saveOpts = () => { if (opts.persist) localStorage.setItem('webmerge.opts', JSON.stringify(opts));
+    else localStorage.removeItem('webmerge.opts'); };
   const mkDiff = (id, a, b, editable = false) => {
-    const e = monaco.editor.createDiffEditor(document.getElementById(id), {...diffOpts, modifiedEditable: editable});
-    e.setModel({original: monaco.editor.createModel(a, lang), modified: monaco.editor.createModel(b, lang)}); return e; };
+    const e = monaco.editor.createDiffEditor(document.getElementById(id),
+      {originalEditable: false, modifiedEditable: editable, ...editorOpts(), renderSideBySide: true});
+    e.setModel({original: monaco.editor.createModel(a, lang), modified: monaco.editor.createModel(b, lang)});
+    allEditors.push(e); diffEditors.push(e); return e; };
+  const bind = (id, key, parse = v => v) => { const el = document.getElementById(id);
+    el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key];
+    el.onchange = () => { opts[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
+      applyOptions(); saveOpts(); }; };
+  bind('opt-view', 'view'); bind('opt-hide', 'hide'); bind('opt-context', 'context', Number);
+  bind('opt-wrap', 'wrap'); bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky');
+  bind('opt-fold', 'fold'); bind('opt-brackets', 'brackets'); bind('opt-lines', 'lines');
+  bind('opt-resize', 'resize'); bind('opt-persist', 'persist');
   if ('__MODE__' === 'diff') {
     document.getElementById('merge-controls').hidden = true;
     document.getElementById('merge-panes').hidden = true;
