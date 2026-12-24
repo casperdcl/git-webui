@@ -71,12 +71,18 @@ require(['vs/editor/editor.main'], async () => {
   const allEditors = [], diffEditors = [];
   const editorOpts = () => ({automaticLayout: true, quickSuggestions: {other: false, comments: false, strings: false},
     suggestions: {showStatusBar: false}});
-  const applyOptions = () => { for (const e of allEditors) e.updateOptions(editorOpts()); };
+  const applyOptions = () => {
+    for (const e of allEditors) e.updateOptions(editorOpts());
+    for (const e of diffEditors) e.updateOptions({hideUnchangedRegions: {enabled: opts.hide,
+      contextLineCount: opts.context, minimumLineCount: 10, revealLineCount: 10}});
+  };
   const saveOpts = () => { if (opts.persist) localStorage.setItem('webmerge.opts', JSON.stringify(opts));
     else localStorage.removeItem('webmerge.opts'); };
   const mkDiff = (id, a, b, editable = false) => {
     const e = monaco.editor.createDiffEditor(document.getElementById(id),
-      {originalEditable: false, modifiedEditable: editable, ...editorOpts(), renderSideBySide: true});
+      {originalEditable: false, modifiedEditable: editable, ...editorOpts(), renderSideBySide: true,
+       hideUnchangedRegions: {enabled: opts.hide, contextLineCount: opts.context,
+         minimumLineCount: 10, revealLineCount: 10}});
     e.setModel({original: monaco.editor.createModel(a, lang), modified: monaco.editor.createModel(b, lang)});
     allEditors.push(e); diffEditors.push(e); return e; };
   const bind = (id, key, parse = v => v) => { const el = document.getElementById(id);
