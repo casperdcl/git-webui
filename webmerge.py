@@ -5,10 +5,17 @@ Usage:
   webmerge LOCAL BASE REMOTE MERGED  # git mergetool
   webmerge LEFT RIGHT                # git difftool
 """
+import base64
 import difflib
+import http.client
+import hashlib
 import json
 import os
+import platformdirs
 import secrets
+import tarfile
+import urllib.error
+import urllib.request
 import shutil
 import subprocess
 import sys
@@ -18,6 +25,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
+
+from tqdm import tqdm
 
 LANGS = {
     '.py': 'python', '.js': 'javascript', '.mjs': 'javascript', '.ts': 'typescript',
@@ -58,8 +67,8 @@ main h2{margin:0;padding:4px 8px;font-size:12px;background:var(--pane,#eee)}@med
 </div>
 <div id=result-pane><h2>RESULT (editable)</h2><div class=ed id=result></div></div>
 </main>
-<script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js"></script>
-<script>require.config({paths:{vs:'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs'}});
+<script src="__MONACO_SRC__"></script>
+<script>require.config({paths:{vs:'__MONACO_PATH__'}});
 const TOKEN = '__TOKEN__';
 require(['vs/editor/editor.main'], async () => {
   const scheme = window.matchMedia('(prefers-color-scheme: dark)');
@@ -139,11 +148,12 @@ require(['vs/editor/editor.main'], async () => {
       if (!changes?.length) { document.getElementById('status').textContent = 'No changes to take'; return; }
       const pos = diffEditor.getOriginalEditor().getPosition()?.lineNumber ?? 1;
       const change = changes.find(c => pos >= c.originalRange.startLineNumber && pos <= c.originalRange.endLineNumber) || changes[0];
-      const baseLines = b.split('\n').slice(change.originalRange.startLineNumber - 1, change.originalRange.endLineNumber);
-      const sideLines = (side === 'local' ? l : r).split('\n').slice(change.modifiedRange.startLineNumber - 1, change.modifiedRange.endLineNumber);
-      const text = result.getValue(), at = text.indexOf(baseLines.join('\n'));
+      const NL = String.fromCharCode(10);
+      const baseLines = b.split(NL).slice(change.originalRange.startLineNumber - 1, change.originalRange.endLineNumber);
+      const sideLines = (side === 'local' ? l : r).split(NL).slice(change.modifiedRange.startLineNumber - 1, change.modifiedRange.endLineNumber);
+      const text = result.getValue(), at = text.indexOf(baseLines.join(NL));
       if (at < 0) { document.getElementById('status').textContent = 'Hunk not found in RESULT (already edited?)'; return; }
-      result.setValue(text.slice(0, at) + sideLines.join('\n') + text.slice(at + baseLines.join('\n').length));
+      result.setValue(text.slice(0, at) + sideLines.join(NL) + text.slice(at + baseLines.join(NL).length));
     };
     document.getElementById('take-local').onclick = () => takeHunk(localDiff, 'local');
     document.getElementById('take-remote').onclick = () => takeHunk(remoteDiff, 'remote');
@@ -167,6 +177,68 @@ require(['vs/editor/editor.main'], async () => {
     await fetch('/exit', {method: 'POST', headers: {'X-Webmerge-Token': TOKEN}}); window.close(); };
   setInterval(() => fetch('/ping'), 2000); // server exits once the tab closes
 });</script>'''
+
+
+MONACO_VERSION = '0.52.2'
+MONACO_URL = f'https://registry.npmjs.org/monaco-editor/-/monaco-editor-{MONACO_VERSION}.tgz'
+MONACO_SHA512 = ('GEQWEZmfkOGLdd3XK8ryrfWz3AIP8YymVXiPHEdewrUq7mh0qrKrfHLNCXcbB6sTnMLnOZ3zt'
+                 'SiKcciFUkIJwQ==')
+
+
+def ensure_monaco():
+    """Fetch Monaco min/vs once into the user cache; return its dir, or None for CDN fallback."""
+    cache = Path(platformdirs.user_cache_dir('webmerge', 'python'))
+    dest = cache / f'monaco-{MONACO_VERSION}' / 'min' / 'vs'
+    if (dest / 'loader.js').is_file():
+        return dest
+    tmpdir = cache / f'.monaco-{MONACO_VERSION}.tmp'
+    tgz = tmpdir.with_suffix('.tgz')
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        offset, total = 0, None  # resume with Range requests if the connection drops
+        with tqdm(total=None, unit='B', unit_scale=True, desc='Downloading Monaco') as bar:
+            for attempt in range(5):
+                try:
+                    req = urllib.request.Request(
+                        MONACO_URL, headers={'Range': f'bytes={offset}-'} if offset else {})
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        if resp.status == 206:  # resumed: Content-Range carries the full size
+                            total = int(resp.headers['Content-Range'].rsplit('/', 1)[-1])
+                        else:  # server ignored Range: restart from scratch
+                            total = int(resp.headers.get('Content-Length') or 0)
+                            offset = 0
+                        bar.total = total or None
+                        bar.n = offset
+                        with open(tgz, 'ab' if offset else 'wb') as fh:
+                            while chunk := resp.read(65536):
+                                fh.write(chunk)
+                                bar.update(len(chunk))
+                    if total and tgz.stat().st_size < total:  # silent early EOF
+                        raise OSError('incomplete download')
+                    break
+                except (OSError, urllib.error.URLError, http.client.HTTPException):
+                    offset = tgz.stat().st_size if tgz.exists() else 0
+                    if offset >= (total or 1 << 62) or attempt == 4:
+                        raise
+                    time.sleep(2 ** attempt)
+        if hashlib.sha512(tgz.read_bytes()).digest() != base64.b64decode(MONACO_SHA512):
+            raise ValueError('Monaco checksum mismatch')
+        tmpdir.mkdir(exist_ok=True)
+        with tarfile.open(tgz) as tar:
+            members = [m for m in tar.getmembers() if m.name.startswith('package/min/vs/')]
+            tar.extractall(tmpdir, members=members, filter='data')
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(tmpdir / 'package' / 'min' / 'vs', dest)
+        for old in cache.glob('monaco-*'):  # drop stale versions
+            if old != dest.parent.parent:
+                shutil.rmtree(old, ignore_errors=True)
+    except (OSError, ValueError, urllib.error.URLError, tarfile.TarError):
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        tgz.unlink(missing_ok=True)
+        return None
+    finally:
+        tgz.unlink(missing_ok=True)
+    return dest
 
 
 def read(path):
@@ -283,18 +355,28 @@ def main():
     last_ping = None  # idle-exit only after the page has pinged once
     saved = False
     token = secrets.token_urlsafe(16)
+    vs_dir = ensure_monaco()
+    if vs_dir:  # serve Monaco from the local cache; CDN only if the download failed
+        monaco_src, monaco_path = '/vs/loader.js', '/vs'
+    else:
+        monaco_src = (f'https://cdn.jsdelivr.net/npm/monaco-editor@{MONACO_VERSION}'
+                      '/min/vs/loader.js')
+        monaco_path = f'https://cdn.jsdelivr.net/npm/monaco-editor@{MONACO_VERSION}/min/vs'
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
-        def send_text(self, body, status=200):
-            data = body.encode() if isinstance(body, str) else body
+        def send_bytes(self, data, content_type, status=200):
             self.send_response(status)
-            self.send_header('Content-Type', 'text/plain; charset=utf-8')
+            self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+
+        def send_text(self, body, status=200):
+            data = body.encode() if isinstance(body, str) else body
+            self.send_bytes(data, 'text/plain; charset=utf-8', status)
 
         def do_GET(self):
             nonlocal last_ping
@@ -302,7 +384,9 @@ def main():
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.end_headers()
-                html = HTML.replace('__MODE__', mode).replace('__TOKEN__', token)
+                html = (HTML.replace('__MODE__', mode).replace('__TOKEN__', token)
+                        .replace('__MONACO_SRC__', monaco_src)
+                        .replace('__MONACO_PATH__', monaco_path))
                 self.wfile.write(html.encode())
             elif mode == 'multi' and self.path == '/files':
                 self.send_text(json.dumps([
@@ -315,6 +399,15 @@ def main():
                 self.send_text(texts.get(unquote(rel), {}).get(side, ''))
             elif self.path.startswith('/file/') and self.path[6:] in texts:
                 self.send_text(texts[self.path[6:]])
+            elif vs_dir and self.path.startswith('/vs/'):
+                target = (vs_dir / unquote(self.path[4:])).resolve()
+                if target.is_relative_to(vs_dir) and target.is_file():
+                    types = {'.js': 'text/javascript', '.css': 'text/css',
+                             '.ttf': 'font/ttf', '.wasm': 'application/wasm'}
+                    self.send_bytes(target.read_bytes(),
+                                    types.get(target.suffix, 'application/octet-stream'))
+                else:
+                    self.send_text('not found', 404)
             elif self.path == '/lang':
                 self.send_text(lang)
             elif self.path == '/ping':

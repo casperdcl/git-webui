@@ -2,6 +2,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -153,6 +154,34 @@ def test_multi_dir(tmp_path):
         assert get(url, '/file/left/changed.txt') == 'old\n'
         assert get(url, '/file/right/changed.txt') == 'new\n'
         assert get(url, '/file/right/added.txt') == 'added\n'
+        assert post(url, '/exit', token='auto') == 'ok'
+
+
+@pytest.mark.skipif(wm.ensure_monaco() is None,
+                    reason='Monaco download unavailable (CDN fallback)')
+def test_monaco_served_from_cache(tmp_path):
+    paths = make_files(tmp_path, old='old\n', new='new\n')
+    with serve(paths['old'], paths['new']) as (proc, url):
+        assert 'src="/vs/loader.js"' in get(url, '/')
+        loader = get(url, '/vs/loader.js')
+        assert len(loader) > 1000 and 'AMDLoader' in loader
+        with pytest.raises(urllib.error.HTTPError) as excinfo:  # path traversal blocked
+            get(url, '/vs/../../webmerge.py')
+        assert excinfo.value.code == 404
+        excinfo.value.close()
+        assert post(url, '/exit', token='auto') == 'ok'
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='node not available')
+def test_inline_js_parses(tmp_path):
+    # regression: a literal newline inside a JS string once broke the whole script
+    paths = make_files(tmp_path, old='old\n', new='new\n')
+    with serve(paths['old'], paths['new']) as (proc, url):
+        html = get(url, '/')
+        script = re.findall(r'<script>(.*?)</script>', html, re.S)[-1]
+        js = tmp_path / 'page.js'
+        js.write_text(script)
+        assert subprocess.run(['node', '--check', str(js)], capture_output=True).returncode == 0
         assert post(url, '/exit', token='auto') == 'ok'
 
 
