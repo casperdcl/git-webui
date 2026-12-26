@@ -25,6 +25,12 @@ git config --global difftool.git-webui-merge.cmd 'git-webui-merge "$LOCAL" "$REM
 git config --global difftool.git-webui-merge.trustExitCode true
 ```
 
+## k
+
+Web UI port of [`gitk`](https://git-scm.com/docs/gitk).
+
+`git-webui-k [REPO] [--limit N]` (default: `.`, 200 commits, `--all`): commit graph with author/date, selectable rows, unified-diff pane (configurable context/whitespace/word-diff/inter-hunk, like gitk) with a commit header (full message, author & committer, clickable parents/children), files-changed list, per-file Monaco diff / image side-by-side on file click, and a right-click menu (diff vs selected, make patch, create tag/branch, cherry-pick, reset, revert).
+
 ## Install
 
 ```sh

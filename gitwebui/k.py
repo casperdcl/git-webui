@@ -1,0 +1,731 @@
+"""Browser-based web UI port of gitk.
+
+Usage:
+  git-webui-k [REPO] [--limit N]   # REPO defaults to '.', --limit defaults to 200
+"""
+import argparse
+import base64
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
+
+from .util import MONACO_VERSION, ensure_monaco, guess_lang, run_git, verify_rev
+
+IMAGE_TYPES = {
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+    '.webp': 'image/webp', '.svg': 'image/svg+xml'}
+
+NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/-]*$')
+
+
+def _lanes(commits):
+    """Assign a graph lane per commit; returns (lane, lanes_before, parent_lanes) lists."""
+    lanes = []  # lanes[i] = hash the lane is waiting for, or None
+    out = []
+    for c in commits:
+        before = lanes[:]
+        if c['hash'] in lanes:
+            lane = lanes.index(c['hash'])
+        else:
+            lane = next((i for i, h in enumerate(lanes) if h is None), len(lanes))
+            if lane == len(lanes):
+                lanes.append(None)
+        lanes[lane] = None  # free this lane, then reallocate parents into free slots
+        parents = c['parents']
+        if parents:
+            if parents[0] in lanes:
+                if lanes.index(parents[0]) != lane:
+                    lanes[lanes.index(parents[0])] = None  # merge takes over first-parent's lane
+                    lanes[lane] = parents[0]
+            else:
+                lanes[lane] = parents[0]  # first parent continues straight
+            for p in parents[1:]:
+                if p not in lanes:
+                    k = next((i for i, h in enumerate(lanes) if h is None), len(lanes))
+                    if k == len(lanes):
+                        lanes.append(p)
+                    else:
+                        lanes[k] = p
+        out.append({
+            'lane': lane, 'lanes': before,
+            'parent_lanes': [lanes.index(p) if p in lanes else None for p in parents]})
+    return out, max((len(x['lanes']) for x in out), default=0)
+
+
+def _ref_labels(repo):
+    """{commit_hash: [{name, kind}]} from for-each-ref; kind in branch/remote/tag."""
+    labels = {}
+    try:
+        head = run_git(repo, 'rev-parse', 'HEAD').strip()
+    except RuntimeError:
+        head = None
+    for line in run_git(repo, 'for-each-ref',
+                        '--format=%(refname)%00%(objectname)%00%(*objectname)').splitlines():
+        ref, obj, peeled = line.split('\x00')
+        prefix = next(
+            (p for p in ('refs/heads/', 'refs/remotes/', 'refs/tags/') if ref.startswith(p)), '')
+        if not prefix:
+            continue
+        kind = {'refs/heads/': 'branch', 'refs/remotes/': 'remote', 'refs/tags/': 'tag'}[prefix]
+        name = ref.split('/', 2)[-1] if kind == 'branch' else ref[len(prefix):]
+        for target in {obj, peeled} - {''}:
+            labels.setdefault(target, []).append({'name': name, 'kind': kind})
+    if head:
+        for lbl in labels.get(head, []):
+            if lbl['kind'] == 'branch':
+                lbl['head'] = True
+                break
+    return labels
+
+
+PSEUDO = {  # gitk-style uncommitted-changes rows; value: (subject, git diff args)
+    'STAGED': ('Local uncommitted changes, checked in to index but not committed',
+               ['diff', '--cached']),
+    'UNSTAGED': ('Local uncommitted changes, not checked in to index', ['diff'])}
+
+
+def _pseudo(repo, kind):
+    try:
+        head = run_git(repo, 'rev-parse', 'HEAD').strip()
+        if not run_git(repo, *PSEUDO[kind][1], '--name-only').strip():
+            return None
+    except RuntimeError:
+        return None
+    return {
+        'hash': kind, 'parents': [head], 'author': '', 'date': '', 'subject': PSEUDO[kind][0],
+        'refs': []}
+
+
+def pseudo_files(repo, kind):
+    args = PSEUDO[kind][1]
+    counts = {}
+    for line in run_git(repo, *args, '--numstat').splitlines():
+        fields = line.split('\t')
+        if len(fields) == 3:
+            counts[fields[2]] = (0 if fields[0] == '-' else int(fields[0]),
+                                 0 if fields[1] == '-' else int(fields[1]))
+    return [{
+        'status': line.split('\t')[0], 'path': line.split('\t')[-1], 'old_path': None,
+        'added': counts.get(line.split('\t')[-1],
+                            (0, 0))[0], 'deleted': counts.get(line.split('\t')[-1], (0, 0))[1]}
+            for line in run_git(repo, *args, '--name-status').splitlines() if line]
+
+
+def list_commits(repo, limit=200):
+    raw = run_git(repo, 'log', '--all', '--topo-order', '-n', str(limit), '--date=iso-strict',
+                  '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s')
+    labels = _ref_labels(repo)
+    try:
+        for line in run_git(repo, 'stash', 'list', '--format=%H%x1f%gd').splitlines():
+            h, gd = line.split('\x1f')
+            labels.setdefault(h, []).append({'name': gd, 'kind': 'stash'})
+    except RuntimeError:
+        pass
+    commits = []
+    for line in raw.splitlines():
+        parts = line.split('\x1f')
+        if len(parts) != 5:
+            continue
+        commits.append({
+            'hash': parts[0], 'parents': parts[1].split() if parts[1] else [], 'author': parts[2],
+            'date': parts[3], 'subject': parts[4], 'refs': labels.get(parts[0], [])})
+    commits = [p for kind in PSEUDO if (p := _pseudo(repo, kind))] + commits
+    graph, width = _lanes(commits)
+    return [{'width': width, **c, **g} for c, g in zip(commits, graph)]
+
+
+def commit_detail(repo, rev):
+    raw = run_git(repo, 'show', '-s', '--date=iso-strict',
+                  '--pretty=format:%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%cn%x1f%ce%x1f%cd%x1f%B', rev)
+    parts = raw.split('\x1f', 8)
+    if len(parts) != 9:
+        raise RuntimeError(f'cannot parse commit {rev}')
+    return {
+        'hash': parts[0], 'parents': parts[1].split() if parts[1] else [],
+        'author': {'name': parts[2], 'email': parts[3], 'date': parts[4]},
+        'committer': {'name': parts[5], 'email': parts[6], 'date': parts[7]}, 'message': parts[8]}
+
+
+def _diff_base(repo, rev, parents):
+    """(base, is_root): diff rev against its first parent, or against the empty tree."""
+    if parents:
+        return parents[0], False
+    return None, True
+
+
+def _diff_opts(opts):
+    flags = []
+    try:
+        ctx = int(opts.get('context', ['3'])[0])
+        if 0 <= ctx <= 50:
+            flags.append(f'-U{ctx}')
+    except (TypeError, ValueError):
+        pass
+    if opts.get('ignore', [''])[0] in ('w', 'b'):
+        flags.append(f"-{opts['ignore'][0]}")
+    if opts.get('word', [''])[0] == 'word':
+        flags.append('--word-diff=color')
+    try:
+        inter = int(opts.get('inter', ['0'])[0])
+        if 0 <= inter <= 100:
+            flags.append(f'--inter-hunk-context={inter}')
+    except (TypeError, ValueError):
+        pass
+    return flags
+
+
+def commit_files(repo, rev, parents):
+    base, is_root = _diff_base(repo, rev, parents)
+    diff_args = ([
+        'diff-tree', '--root', '-r', '--no-commit-id', '--name-status', '--find-renames', rev]
+                 if is_root else ['diff', '--name-status', '--find-renames', base, rev])
+    numstat = (run_git(repo, 'diff-tree', '--root', '-r', '--numstat', rev)
+               if is_root else run_git(repo, 'diff', '--numstat', base, rev))
+    counts = {}
+    for line in numstat.splitlines():
+        fields = line.split('\t')
+        if len(fields) == 3:
+            counts[fields[2]] = (0 if fields[0] == '-' else int(fields[0]),
+                                 0 if fields[1] == '-' else int(fields[1]))
+    files = []
+    for line in run_git(repo, *diff_args).splitlines():
+        fields = line.split('\t')
+        if not fields:
+            continue
+        status, path = fields[0], fields[-1]
+        if status.startswith('R') or status.startswith('C'):
+            path = fields[-1]  # new name; numstat keyed by 'old => new'
+            key = f'{fields[-2]} => {path}'
+            added, deleted = counts.get(key, counts.get(path, (0, 0)))
+        else:
+            added, deleted = counts.get(path, (0, 0))
+        files.append({
+            'status': status[0], 'score': status[1:], 'path': path,
+            'old_path': fields[-2] if status.startswith(
+                ('R', 'C')) else None, 'added': added, 'deleted': deleted})
+    return files
+
+
+def commit_diff(repo, rev, parents, opts=None):
+    flags = _diff_opts(opts or {})
+    base, is_root = _diff_base(repo, rev, parents)
+    if is_root:
+        return run_git(repo, 'show', '--root', '--format=', '--find-renames', *flags, rev)
+    return run_git(repo, 'diff', '--find-renames', *flags, base, rev)
+
+
+def range_diff(repo, a, b):
+    return run_git(repo, 'diff', '--find-renames', f'{a}..{b}')
+
+
+def file_blob(repo, rev, path, side='commit'):
+    """Raw bytes at rev (side='commit') or first parent (side='parent'); None if absent."""
+    if rev in PSEUDO:  # STAGED: parent=HEAD, commit=index; UNSTAGED: parent=index, commit=worktree
+        if rev == 'UNSTAGED' and side == 'commit':
+            try:
+                return (repo / path).read_bytes()
+            except OSError:
+                return None
+        spec = f':{path}' if (rev == 'STAGED') == (side == 'commit') else f'HEAD:{path}'
+    else:
+        spec = f'{rev}:{path}' if side == 'commit' else f'{rev}^:{path}'
+    res = subprocess.run(['git', 'cat-file', '-p', spec], cwd=repo, capture_output=True)
+    return res.stdout if res.returncode == 0 else None
+
+
+def is_binary(data):
+    return b'\x00' in data
+
+
+HTML = '''<!doctype html><title>git-webui-k</title><!-- # noqa: E501 -->
+<meta charset=utf-8>
+<style>[hidden]{display:none!important}:root{color-scheme:light dark}body{margin:0;font:14px system-ui;background:var(--bg,#fff);color:var(--fg,#111)}@media(prefers-color-scheme:dark){:root{--bg:#1e1e1e;--fg:#d4d4d4}}header{display:flex;gap:8px;padding:8px;align-items:center;flex-wrap:wrap}
+main{display:flex;flex-direction:column;height:calc(100vh - 52px)}#commits{overflow:auto;border-bottom:1px solid #999;max-height:45%}
+#rows{position:relative}#commits .row{display:flex;align-items:center;gap:5px;padding:0 6px 0 var(--gw,20px);height:24px;box-sizing:border-box;border-bottom:1px solid #9993;cursor:pointer;min-width:0}#commits .row.sel{background:#4da6ff55}#commits .row:hover{background:#8882}
+#commits .subject{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#commits .who{margin-left:auto;flex-shrink:0;text-align:right;padding-left:12px;opacity:.85}#commits .date{flex-shrink:0;text-align:right;padding-left:12px;min-width:10ch;font-variant-numeric:tabular-nums;opacity:.85}
+.ref{display:inline-block;padding:0 5px;margin-right:4px;border:1px solid currentColor;border-radius:8px;font-size:11px;font-weight:700}
+.ref-branch{color:#2e9e44}.ref-remote{color:#36c}.ref-tag{color:#d80}.ref-stash{color:#888}.ref-head{color:#c0c;background:#8882}
+#commits .ref{font-weight:700}
+.bottom{display:flex;flex:1;min-height:0}#left{flex:2;display:flex;flex-direction:column;border-right:1px solid #999;min-height:0;min-width:0}
+#right{flex:1;overflow:auto;min-height:0}#chead{padding:6px 10px;border-bottom:1px solid #999;white-space:pre-wrap;word-break:break-word}
+#chead .meta{font-size:12px;opacity:.8}#chead a{cursor:pointer;text-decoration:underline}
+#diffwrap{flex:1;overflow:auto;font:12px/1.5 ui-monospace,monospace;padding:6px 10px}
+#diffwrap pre{margin:0}#diffwrap.wrap pre{white-space:pre-wrap;overflow-wrap:break-word}#diffwrap .add{color:#2e9e44}#diffwrap .del{color:#d11}#diffwrap .hunk{color:#36c}#diffwrap .head{font-weight:700}#diffwrap .meta{opacity:.7}
+input:disabled,select:disabled{opacity:.4}
+#monaco,#imgs{flex:1;min-height:0}.imgs{display:flex;gap:8px}#imgs figure{margin:0;flex:1;min-width:0}#imgs img{max-width:100%;border:1px solid #999}
+#files{list-style:none;margin:0;padding:0}#files li{padding:3px 8px;cursor:pointer}#files li.sel{background:#4da6ff55}#files li:hover{background:#8882}
+.st{font-family:ui-monospace,monospace;font-weight:700}.st-A{color:#2e9e44}.st-D{color:#d11}.st-M{color:#d80}.st-R{color:#36c}
+#menu{position:fixed;z-index:9;background:var(--pane,#eee);border:1px solid #999;padding:4px;min-width:220px}
+#graph .conn{stroke:#000;stroke-width:1}@media(prefers-color-scheme:dark){#graph .conn{stroke:#666}:root{--pane:#2d2d2d}}#menu div{padding:4px 8px;cursor:pointer;white-space:nowrap}#menu div:hover{background:#4da6ff55}#menu div[aria-disabled=true]{opacity:.4;cursor:default}
+#status{margin-left:auto}</style>
+<header><b>git-webui-k</b><span id=repo></span>
+<label>Context <input type=number id=opt-context min=0 max=50 value=3></label>
+<label>Whitespace <select id=opt-ignore><option value="">Show all</option><option value=w>Ignore all (-w)</option><option value=b>Ignore amount (-b)</option></select></label>
+<label>Diff: <select id=opt-word><option value="">line</option><option value=word>word</option></select></label>
+<label>Inter-hunk <input type=number id=opt-inter min=0 max=100 value=0></label>
+<label><input type=checkbox id=opt-hide> Hide unchanged</label>
+<label><input type=checkbox id=opt-wrap> Wrap</label><label><input type=checkbox id=opt-minimap> Minimap</label>
+<label><input type=checkbox id=opt-sticky> Sticky scroll</label><label><input type=checkbox id=opt-fold checked> Folding</label>
+<label><input type=checkbox id=opt-brackets checked> Brackets</label>
+<label>Line numbers <select id=opt-lines><option value=on>On</option><option value=off>Off</option><option value=relative>Relative</option></select></label>
+<label><input type=checkbox id=opt-resize checked> Resize panes</label><button id=save-settings>Save settings</button>
+<span id=status></span></header>
+<main>
+<div class=bottom>
+<div id=left><div id=chead></div><div id=diffwrap><pre id=diff></pre></div>
+<div id=monaco hidden></div>
+<div id=imgs hidden></div></div>
+<div id=right><ul id=files></ul></div>
+</div></main>
+<div id=menu hidden></div>
+<script src="__MONACO_SRC__"></script>
+<script>require.config({paths:{vs:'__MONACO_PATH__'}});
+const TOKEN = '__TOKEN__';
+const $ = id => document.getElementById(id);
+const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const short = h => h.slice(0, 7);
+let commits = [], byHash = {}, children = {}, selected = null, detail = null, diffEditor = null, monacoReady = null;
+const opts = Object.assign({view: 'side', hide: false, context: 3, ignore: '', word: '', inter: 0,
+  wrap: false, minimap: false, sticky: false, fold: true, brackets: true, lines: 'on',
+  resize: true, persist: true}, JSON.parse(localStorage.getItem('gitwebui-k.opts') || '{}'));
+const saveOpts = () => { if (opts.persist) localStorage.setItem('gitwebui-k.opts', JSON.stringify(opts));
+  else localStorage.removeItem('gitwebui-k.opts'); };
+const editorOpts = () => ({automaticLayout: true, wordWrap: opts.wrap ? 'on' : 'off',
+  diffWordWrap: opts.wrap ? 'on' : 'inherit', minimap: {enabled: opts.minimap},
+  stickyScroll: {enabled: opts.sticky}, folding: opts.fold,
+  bracketPairColorization: {enabled: opts.brackets}, lineNumbers: opts.lines,
+  enableSplitViewResizing: opts.resize, quickSuggestions: {other: false, comments: false, strings: false},
+  suggestions: {showStatusBar: false}});
+const syncSubEditors = () => {  // DiffEditor forces folding/minimap off (sticky too with hideUnchanged)
+  for (const sub of [diffEditor.getOriginalEditor(), diffEditor.getModifiedEditor()])
+    sub.updateOptions({minimap: {enabled: opts.minimap}, folding: opts.fold,
+      bracketPairColorization: {enabled: opts.brackets},
+      stickyScroll: {enabled: opts.sticky && !opts.hide}}); };
+const applyOptions = () => { if (!diffEditor) return;
+  diffEditor.updateOptions({...editorOpts(), renderSideBySide: false,
+    useInlineViewWhenSpaceIsLimited: true,
+    hideUnchangedRegions: {enabled: opts.hide, contextLineCount: opts.context,
+      minimumLineCount: 10, revealLineCount: 10}}); syncSubEditors(); };
+const getJSON = async p => await (await fetch(p)).json();
+const postAction = async body => {
+  const r = await fetch('/action', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  return await r.json(); };
+const ansiToHtml = line => {  // --word-diff=color emits ANSI SGR: 31=removed, 32=added, 0=reset
+  let out = '', cls = '';
+  for (const part of line.split(/(\x1b\\[[0-9;]*m)/)) {
+    const m = part.match(/^\x1b\\[([0-9;]*)m$/);
+    if (!m) { out += cls ? `<span class="${cls}">${esc(part)}</span>` : esc(part); continue; }
+    const codes = m[1].split(';').map(Number);
+    if (codes.includes(0)) cls = ''; else if (codes.includes(31)) cls = 'del'; else if (codes.includes(32)) cls = 'add'; }
+  return out;
+};
+function renderDiff(text) {
+  const cls = l => l.startsWith('+') && !l.startsWith('+++') ? 'add'
+    : l.startsWith('-') && !l.startsWith('---') ? 'del'
+    : l.startsWith('@@') ? 'hunk'
+    : l.startsWith('diff --git') ? 'head' : l.startsWith('index ') || l.startsWith('---') || l.startsWith('+++') ? 'meta' : '';
+  $('diff').innerHTML = text.split('\\n').map(l => `<span class="${cls(l)}">`
+    + (l.includes('\x1b') ? ansiToHtml(l) : esc(l)) + '</span>').join('\\n');
+}
+const PALETTE = ['#e06c75', '#61afef', '#98c379', '#e5c07b', '#c678dd', '#56b6c2', '#d19a66', '#abb2bf'];
+function graphSVG(cs) {  // one SVG for all rows: edges connect continuously between nodes
+  const H = 24, Y = 12, X = i => 4 + i * 7;
+  const maxLane = Math.max(0, ...cs.flatMap(c => [c.lanes.length - 1,
+    ...c.parent_lanes.filter(k => k != null)]));
+  const W = (maxLane + 2) * 7;
+  let s = `<svg id=graph width="${W}" height="${cs.length * H}" style="position:absolute;left:0;top:0">`;
+  const shown = new Set(cs.map(c => c.hash));
+  cs.forEach((c, ri) => { const y0 = ri * H, col = k => PALETTE[k % 8];
+    c.lanes.forEach((h, i) => { if (!h) return;
+      const pj = c.parents.indexOf(h);  // parent already waiting in this lane: curve into this node
+      if (h !== c.hash && pj >= 0 && c.parent_lanes[pj] === c.lane)
+        s += `<path d="M ${X(i)} ${y0} C ${X(i)} ${y0 + 6}, ${X(c.lane)} ${y0 + Y - 6}, ${X(c.lane)} ${y0 + Y}" fill="none" stroke="${col(i)}" opacity=".7"/>`;
+      else
+        s += `<line x1="${X(i)}" y1="${y0}" x2="${X(i)}" y2="${h === c.hash ? y0 + Y : y0 + H}" stroke="${col(i)}" opacity=".7"/>`;
+      if (ri === cs.length - 1 && h && !shown.has(h))  // lane dangles past --limit: down arrow
+        s += `<polygon points="${X(i)},${y0 + H} ${X(i) - 3.5},${y0 + H - 7} ${X(i) + 3.5},${y0 + H - 7}" fill="${col(i)}"/>`;
+      if (ri === 0 && h && !shown.has(h))  // lane enters from above the view: up arrow
+        s += `<polygon points="${X(i)},${y0} ${X(i) - 3.5},${y0 + 7} ${X(i) + 3.5},${y0 + 7}" fill="${col(i)}"/>`; });
+    c.parents.forEach((p, j) => { const k = c.parent_lanes[j];
+      if (!shown.has(p)) {  // parent beyond --limit: vertical arrow down the lane, gitk-style
+        s += k === c.lane ? `<line x1="${X(k)}" y1="${y0 + Y}" x2="${X(k)}" y2="${y0 + H}" stroke="#888"/>`
+          : `<path d="M ${X(c.lane)} ${y0 + Y} C ${X(c.lane)} ${y0 + H}, ${X(k)} ${y0 + H - 6}, ${X(k)} ${y0 + H}" fill="none" stroke="#888"/>`;
+        s += `<polygon points="${X(k)},${y0 + H} ${X(k) - 3.5},${y0 + H - 7} ${X(k) + 3.5},${y0 + H - 7}" fill="#888"/>`; }
+      else if (k === c.lane)
+        s += `<line x1="${X(k)}" y1="${y0 + Y}" x2="${X(k)}" y2="${y0 + H}" stroke="${col(k)}" opacity=".7"/>`;
+      else
+        s += `<path d="M ${X(c.lane)} ${y0 + Y} C ${X(c.lane)} ${y0 + H}, ${X(k)} ${y0 + H - 6}, ${X(k)} ${y0 + H}" fill="none" stroke="${col(k)}" opacity=".7"/>`; });
+    if (c.refs.length)
+      s += `<line class=conn x1="${X(c.lane) + 3}" y1="${y0 + Y}" x2="${W}" y2="${y0 + Y}"/>`;
+    s += `<circle cx="${X(c.lane)}" cy="${y0 + Y}" r="3" fill="${col(c.lane)}" stroke="#fff"/>`; });
+  $('rows').style.setProperty('--gw', W + 'px');
+  return s + '</svg>';
+}
+function refLabel(r) {  // {name, kind, head?} from /commits
+  return (r.head ? '<span class="ref ref-head">HEAD</span>' : '')
+    + `<span class="ref ref-${r.kind}">${esc(r.name)}</span>`;
+}
+function renderCommits() {
+  children = {}; for (const c of commits) for (const p of c.parents) (children[p] ||= []).push(c.hash);
+  $('rows').innerHTML = graphSVG(commits) + commits.map(c => `<div class="row ${c.hash === selected ? 'sel' : ''}" data-hash="${c.hash}">
+    ${c.refs.map(r => refLabel(r, c.hash)).join('')}<span class=subject>${esc(c.subject)}</span>
+    ${c.author ? `<span class=who>${esc(c.author)}</span><span class=date>${esc(c.date)}</span>` : ''}</div>`).join('');
+  for (const tr of $('rows').children) {
+    if (tr.id === 'graph') continue;
+    tr.onclick = () => select(tr.dataset.hash);
+    tr.oncontextmenu = e => { e.preventDefault();
+      if (!(tr.dataset.hash in PSEUDO_JS)) openMenu(e.clientX, e.clientY, tr.dataset.hash); };
+  }
+}
+async function select(hash, keepDiffOpts = true) {
+  selected = hash; renderCommits();
+  detail = await getJSON('/commit/' + hash);
+  const d = detail;
+  $('chead').innerHTML = `<b>${esc(d.message.split('\\n')[0])}</b>\\n${esc(d.message.split('\\n').slice(1).join('\\n'))}\\n`
+    + `<span class=meta>${d.committer.name ? `committer: ${esc(d.committer.name)} &lt;${esc(d.committer.email)}&gt; ${esc(d.committer.date)}` : ''}`
+    + `<br>commit: <span style="font-family:ui-monospace,monospace;word-break:break-all">${d.hash}</span> · parents: ${d.parents.map(p => byHash[p] ? `<a data-nav="${p}">${short(p)}</a>` : short(p)).join(', ') || '—'}`
+    + ` · children: ${(children[hash] || []).map(p => byHash[p] ? `<a data-nav="${p}">${short(p)}</a>` : short(p)).join(', ') || '—'}</span>`;
+  for (const a of $('chead').querySelectorAll('[data-nav]')) a.onclick = () => select(a.dataset.nav);
+  $('files').innerHTML = d.files.map((f, i) => `<li data-i="${i}">
+    <span class="st st-${f.status}">${f.status}</span> ${esc(f.old_path ? f.old_path + ' → ' : '')}${esc(f.path)}
+    <span style="opacity:.7">+${f.added} −${f.deleted}</span></li>`).join('');
+  for (const li of $('files').children) li.onclick = () => openFile(+li.dataset.i);
+  showFullDiff();
+}
+function setMode(monaco) {  // grey out options that only apply to the other pane
+  for (const id of ['opt-hide', 'opt-wrap', 'opt-minimap', 'opt-sticky', 'opt-fold',
+    'opt-brackets', 'opt-lines', 'opt-resize']) $(id).disabled = !monaco;
+  for (const id of ['opt-ignore', 'opt-word', 'opt-inter']) $(id).disabled = monaco; }
+async function showFullDiff() {
+  if (!selected) return;
+  setMode(false);
+  $('monaco').hidden = true; $('imgs').hidden = true; $('diffwrap').hidden = false;
+  const q = new URLSearchParams({context: opts.context, ignore: opts.ignore, word: opts.word, inter: opts.inter});
+  renderDiff(await (await fetch(`/diff/${selected}?${q}`)).text());
+}
+async function openFile(i) {
+  const f = detail.files[i]; if (!f) return;
+  setMode(true);
+  for (const li of $('files').children) li.classList.toggle('sel', +li.dataset.i === i);
+  const ext = f.path.slice(f.path.lastIndexOf('.')).toLowerCase();
+  const isImg = ext in {'.png': 1, '.jpg': 1, '.jpeg': 1, '.gif': 1, '.webp': 1, '.svg': 1};
+  if (isImg) {
+    $('diffwrap').hidden = true; $('monaco').hidden = true; $('imgs').hidden = false;
+    const img = async side => { const r = await fetch(`/blob/${selected}/${encodeURIComponent(f.path)}?side=${side}`);
+      return r.ok ? `<img src="${await r.text()}" alt="${side}">` : '<p>(absent)</p>'; };
+    $('imgs').innerHTML = `<figure><figcaption>parent</figcaption>${await img('parent')}</figure>
+      <figure><figcaption>${short(selected)}</figcaption>${await img('commit')}</figure>`;
+    return;
+  }
+  const fetchText = async side => { const r = await fetch(`/file/${selected}/${encodeURIComponent(f.path)}?side=${side}`);
+    return r.status === 415 ? null : await r.text(); };
+  const [parent, current] = await Promise.all([fetchText('parent'), fetchText('commit')]);
+  if (parent === null || current === null) { $('status').textContent = 'Binary or non-UTF-8 file'; return; }
+  $('diffwrap').hidden = true; $('imgs').hidden = true; $('monaco').hidden = false;
+  monacoReady ||= new Promise(res => require(['vs/editor/editor.main'], res));
+  await monacoReady;
+  if (!monacoReady.themeSet) { monacoReady.themeSet = true;  // match system light/dark
+    const scheme = window.matchMedia('(prefers-color-scheme: dark)');
+    const applyTheme = () => monaco.editor.setTheme(scheme.matches ? 'vs-dark' : 'vs');
+    applyTheme(); scheme.addEventListener('change', applyTheme); }
+  if (!diffEditor) { diffEditor = monaco.editor.createDiffEditor($('monaco'),
+    {originalEditable: false, modifiedEditable: false, readOnly: true, ...editorOpts(),
+     renderSideBySide: false, useInlineViewWhenSpaceIsLimited: true,
+     hideUnchangedRegions: {enabled: opts.hide, contextLineCount: opts.context,
+       minimumLineCount: 10, revealLineCount: 10}});
+    diffEditor.getOriginalEditor().updateOptions({readOnly: true});
+    diffEditor.getModifiedEditor().updateOptions({readOnly: true}); syncSubEditors(); }
+  const lang = await (await fetch(`/lang?path=${encodeURIComponent(f.path)}`)).text();
+  diffEditor.setModel({original: monaco.editor.createModel(parent, lang),
+    modified: monaco.editor.createModel(current, lang)});
+}
+const bind = (id, key, parse = v => v) => { const el = $(id);
+  el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key];
+  el.onchange = () => { opts[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
+    applyOptions(); saveOpts();
+    if (['context', 'ignore', 'word', 'inter'].includes(key) && $('monaco').hidden) showFullDiff(); }; };
+bind('opt-hide', 'hide'); bind('opt-context', 'context', Number);
+bind('opt-ignore', 'ignore'); bind('opt-word', 'word'); bind('opt-inter', 'inter', Number);
+bind('opt-wrap', 'wrap'); bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky');
+bind('opt-fold', 'fold'); bind('opt-brackets', 'brackets'); bind('opt-lines', 'lines');
+bind('opt-resize', 'resize'); bind('opt-persist', 'persist');
+async function refresh() { commits = await getJSON('/commits'); byHash = Object.fromEntries(commits.map(c => [c.hash, c])); renderCommits(); if (selected) select(selected); }
+async function doAction(body) {
+  const res = await postAction(body); $('status').textContent = res.ok ? res.message || 'done' : res.error || 'failed';
+  if (res.ok) refresh();
+}
+function openMenu(x, y, hash) {
+  const m = $('menu'); const other = selected && selected !== hash ? selected : null;
+  const item = (label, fn, disabled = false) => `<div ${disabled ? 'aria-disabled=true' : ''} data-act="${label}">${esc(label)}</div>`;
+  m.innerHTML = item('Diff this → selected', 0, !other) + item('Diff selected → this', 0, !other)
+    + item('Make patch', 0) + item('Create tag', 0) + item('Copy commit reference', 0)
+    + item('Create new branch', 0) + item('Cherry-pick this commit', 0)
+    + item('Reset HEAD branch to here', 0) + item('Revert this commit', 0);
+  m.hidden = false; m.style.left = Math.min(x, innerWidth - 240) + 'px'; m.style.top = Math.min(y, innerHeight - 320) + 'px';
+  const acts = ['Diff this → selected', 'Diff selected → this', 'Make patch', 'Create tag',
+    'Copy commit reference', 'Create new branch', 'Cherry-pick this commit',
+    'Reset HEAD branch to here', 'Revert this commit'];
+  m.querySelectorAll('div').forEach((el, i) => el.onclick = async () => {
+    m.hidden = true; if (el.getAttribute('aria-disabled')) return;
+    const [a, b] = acts[i] === 'Diff this → selected' ? [hash, other] : [other, hash];
+    switch (acts[i]) {
+      case 'Diff this → selected': case 'Diff selected → this': {
+        const res = await postAction({action: 'diff-range', a, b}); if (res.ok) { $('monaco').hidden = true; $('imgs').hidden = true; $('diffwrap').hidden = false; renderDiff(res.diff); } break; }
+      case 'Make patch': { const res = await postAction({action: 'patch', rev: hash});
+        if (res.ok) { const url = URL.createObjectURL(new Blob([res.patch], {type: 'text/plain'}));
+          const aEl = document.createElement('a'); aEl.href = url; aEl.download = res.filename; aEl.click(); URL.revokeObjectURL(url); } break; }
+      case 'Create tag': { const name = prompt('Tag name:'); if (name) doAction({action: 'tag', rev: hash, name}); break; }
+      case 'Copy commit reference': navigator.clipboard.writeText(hash); $('status').textContent = 'Copied ' + short(hash); break;
+      case 'Create new branch': { const name = prompt('Branch name:'); if (name) doAction({action: 'branch', rev: hash, name}); break; }
+      case 'Cherry-pick this commit': if (confirm(`Cherry-pick ${short(hash)}?`)) doAction({action: 'cherry-pick', rev: hash}); break;
+      case 'Reset HEAD branch to here': { const mode = prompt('Reset to ' + short(hash) + ' — mode (soft/mixed/hard, default mixed):', 'mixed');
+        if (mode !== null) doAction({action: 'reset', rev: hash, mode: (mode || 'mixed').toLowerCase()}); break; }
+      case 'Revert this commit': if (confirm(`Revert ${short(hash)}?`)) doAction({action: 'revert', rev: hash}); break;
+    }});
+}
+document.addEventListener('click', e => { if (!$('menu').hidden && !$('menu').contains(e.target)) $('menu').hidden = true; });
+refresh().then(() => select(commits[0].hash));
+setInterval(() => fetch('/ping'), 2000); // server exits once the tab closes
+</script>'''
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('repo', nargs='?', default='.')
+    parser.add_argument('--limit', type=int, default=200)
+    args = parser.parse_args()
+    args.limit = max(1, args.limit)
+    repo = Path(args.repo).resolve()
+    try:
+        run_git(repo, 'rev-parse', '--git-dir')
+        if not list_commits(repo, 1):
+            raise RuntimeError('no commits')
+    except (RuntimeError, OSError) as e:
+        print(f'git-webui-k: {repo} is not a git repo with commits: {e}', file=sys.stderr)
+        return 2
+    token = secrets.token_urlsafe(16)
+    vs_dir = ensure_monaco()
+    if vs_dir:
+        monaco_src, monaco_path = '/vs/loader.js', '/vs'
+    else:
+        monaco_src = (f'https://cdn.jsdelivr.net/npm/monaco-editor@{MONACO_VERSION}'
+                      '/min/vs/loader.js')
+        monaco_path = f'https://cdn.jsdelivr.net/npm/monaco-editor@{MONACO_VERSION}/min/vs'
+    last_ping = None
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send_bytes(self, data, content_type, status=200):
+            self.send_response(status)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def send_text(self, body, status=200):
+            data = body.encode() if isinstance(body, str) else body
+            self.send_bytes(data, 'text/plain; charset=utf-8', status)
+
+        def send_json(self, obj, status=200):
+            self.send_bytes(json.dumps(obj).encode(), 'application/json; charset=utf-8', status)
+
+        def do_GET(self):
+            nonlocal last_ping
+            parsed = urlparse(self.path)
+            path, query = parsed.path, parse_qs(parsed.query)
+            if path == '/':
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.end_headers()
+                self.wfile.write(
+                    HTML.replace('__TOKEN__',
+                                 token).replace('__MONACO_SRC__',
+                                                monaco_src).replace('__MONACO_PATH__',
+                                                                    monaco_path).encode())
+            elif path == '/commits':
+                self.send_json(list_commits(repo, args.limit))
+            elif path.startswith('/commit/'):
+                kind = unquote(path[8:])
+                if kind in PSEUDO:
+                    try:
+                        head = run_git(repo, 'rev-parse', 'HEAD').strip()
+                        detail = {
+                            'hash': kind, 'parents': [head],
+                            'author': {'name': '', 'email': '', 'date': ''},
+                            'committer': {'name': '', 'email': '', 'date': ''},
+                            'message': PSEUDO[kind][0], 'files': pseudo_files(repo, kind)}
+                    except RuntimeError as e:
+                        self.send_text(str(e), 500)
+                        return
+                    self.send_json(detail)
+                    return
+                rev = verify_rev(repo, kind)
+                if not rev:
+                    self.send_text('unknown commit', 400)
+                    return
+                try:
+                    detail = commit_detail(repo, rev)
+                    detail['files'] = commit_files(repo, rev, detail['parents'])
+                except RuntimeError as e:
+                    self.send_text(str(e), 500)
+                    return
+                self.send_json(detail)
+            elif path.startswith('/diff/'):
+                kind = unquote(path[6:])
+                if kind in PSEUDO:
+                    try:
+                        self.send_text(run_git(repo, *PSEUDO[kind][1], *_diff_opts(query)))
+                    except RuntimeError as e:
+                        self.send_text(str(e), 500)
+                    return
+                rev = verify_rev(repo, kind)
+                if not rev:
+                    self.send_text('unknown commit', 400)
+                    return
+                try:
+                    parents = commit_detail(repo, rev)['parents']
+                    self.send_text(commit_diff(repo, rev, parents, query))
+                except RuntimeError as e:
+                    self.send_text(str(e), 500)
+            elif path.startswith('/file/'):
+                rev, _, rel = path[6:].partition('/')
+                rev = unquote(rev)
+                if rev not in PSEUDO and not verify_rev(repo, rev):
+                    self.send_text('unknown commit', 400)
+                    return
+                data = file_blob(repo, rev, unquote(rel), query.get('side', ['commit'])[0])
+                if data is None:
+                    self.send_text('no such file', 404)
+                elif is_binary(data):
+                    self.send_text('binary file', 415)
+                else:
+                    self.send_text(data.decode('utf-8', errors='replace'))
+            elif path.startswith('/blob/'):
+                rev, _, rel = path[6:].partition('/')
+                rev = unquote(rev)
+                if rev not in PSEUDO and not verify_rev(repo, rev):
+                    self.send_text('unknown commit', 400)
+                    return
+                data = file_blob(repo, rev, unquote(rel), query.get('side', ['commit'])[0])
+                if data is None:
+                    self.send_text('no such file', 404)
+                else:
+                    # data-URI so the browser renders the image without a second request
+                    mime = IMAGE_TYPES.get(Path(rel).suffix.lower(), 'application/octet-stream')
+                    self.send_text(f'data:{mime};base64,{base64.b64encode(data).decode()}')
+            elif path.startswith('/lang'):
+                p = query.get('path', [''])[0]
+                self.send_text(guess_lang(p, ''))
+            elif vs_dir and path.startswith('/vs/'):
+                target = (vs_dir / unquote(path[4:])).resolve()
+                if target.is_relative_to(vs_dir) and target.is_file():
+                    types = {
+                        '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf',
+                        '.wasm': 'application/wasm'}
+                    self.send_bytes(target.read_bytes(),
+                                    types.get(target.suffix, 'application/octet-stream'))
+                else:
+                    self.send_text('not found', 404)
+            elif path == '/ping':
+                last_ping = time.time()
+                self.send_text('ok')
+            else:
+                self.send_text('not found', 404)
+
+        def do_POST(self):
+            if self.headers.get('X-Gitwebui-Token') != token:
+                self.send_text('forbidden', 403)
+                return
+            if self.path == '/exit':
+                self.send_text('ok')
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return
+            if self.path != '/action':
+                self.send_text('not found', 404)
+                return
+            try:
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            except (KeyError, ValueError, TypeError):
+                self.send_text('bad request', 400)
+                return
+            action = body.get('action', '')
+            if action == 'diff-range':
+                a, b = verify_rev(repo, body.get('a', '')), verify_rev(repo, body.get('b', ''))
+                if not a or not b:
+                    self.send_json({'ok': False, 'error': 'unknown commit'}, 400)
+                    return
+                try:
+                    self.send_json({'ok': True, 'diff': range_diff(repo, a, b)})
+                except RuntimeError as e:
+                    self.send_json({'ok': False, 'error': str(e)})
+                return
+            rev = verify_rev(repo, body.get('rev', ''))
+            if not rev:
+                self.send_json({'ok': False, 'error': 'unknown commit'}, 400)
+                return
+            name = body.get('name', '')
+            if action in ('tag', 'branch') and not NAME_RE.match(name):
+                self.send_json({'ok': False, 'error': f'invalid name: {name!r}'}, 400)
+                return
+            if action == 'patch':
+                try:
+                    out = run_git(repo, 'format-patch', '-1', '--stdout', rev)
+                    self.send_json({'ok': True, 'patch': out, 'filename': f'{rev[:7]}.patch'})
+                except RuntimeError as e:
+                    self.send_json({'ok': False, 'error': str(e)})
+                return
+            cmds = {
+                'tag': ['tag', name, rev], 'branch': ['branch', name, rev],
+                'cherry-pick': ['cherry-pick', rev], 'revert': ['revert', '--no-edit', rev]}
+            if action == 'reset':
+                if body.get('mode') not in ('soft', 'mixed', 'hard'):
+                    self.send_json({'ok': False, 'error': 'mode must be soft/mixed/hard'}, 400)
+                    return
+                cmds['reset'] = ['reset', f"--{body['mode']}", rev]
+            if action not in cmds:
+                self.send_json({'ok': False, 'error': f'unknown action: {action}'}, 400)
+                return
+            try:  # lightweight tag: never honour a global tag.gpgsign (gpg prompt would hang)
+                run_git(repo, *(['-c', 'tag.gpgsign=false'] if action == 'tag' else []),
+                        *cmds[action])
+                self.send_json({'ok': True, 'message': f'{action} done'})
+            except RuntimeError as e:
+                self.send_json({'ok': False, 'error': str(e)})  # stay up: conflict etc.
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    url = f'http://127.0.0.1:{server.server_address[1]}/'
+    print(f'git-webui-k: {repo} — {args.limit} commits at {url}', flush=True)
+    opener = next((w for n in ('termux-open', 'xdg-open', 'open') if (w := shutil.which(n))), None)
+    if opener and not os.environ.get('GITWEBUI_NO_BROWSER'):
+        subprocess.Popen([opener, url], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)  # nosec B603
+
+    def idle_watch():
+        started = time.time()
+        while True:
+            if last_ping is None and time.time() - started > 10:
+                break
+            if last_ping is not None and time.time() - last_ping >= 6:
+                break
+            time.sleep(1)
+        server.shutdown()
+
+    threading.Thread(target=idle_watch, daemon=True).start()
+    server.serve_forever()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

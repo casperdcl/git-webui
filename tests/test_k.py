@@ -1,0 +1,210 @@
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.request
+from contextlib import contextmanager
+
+import pytest
+
+from gitwebui import k as wk
+
+PNG = bytes.fromhex('89504e470d0a1a0a') + b'\x00\x00\x00\rIHDR'  # enough for /blob plumbing
+
+
+@contextmanager
+def serve(repo):
+    proc = subprocess.Popen(
+        [sys.executable, '-m', 'gitwebui.k', str(repo)], stdout=subprocess.PIPE, text=True,
+        env={**os.environ, 'GITWEBUI_NO_BROWSER': '1'})
+    lines = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(line) for line in proc.stdout], daemon=True).start()
+    url = lines.get(timeout=10).split()[-1]
+    assert url.startswith('http://127.0.0.1:'), url
+    try:
+        yield proc, url
+    finally:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        proc.stdout.close()
+
+
+def get(url, path):
+    return urllib.request.urlopen(url + path, timeout=5).read().decode()
+
+
+def post_action(url, body, token='bad'):
+    if token == 'auto':
+        token = re.search(r"const TOKEN = '([^']+)'", get(url, '/')).group(1)
+    req = urllib.request.Request(
+        url + '/action', data=json.dumps(body).encode(), method='POST',
+        headers={'X-Gitwebui-Token': token, 'Content-Type': 'application/json'})
+    return urllib.request.urlopen(req, timeout=5).read().decode()
+
+
+def git(repo, *args, env=None):
+    subprocess.run(
+        ['git', *args], cwd=repo, check=True, capture_output=True, env={
+            **os.environ, 'GIT_AUTHOR_NAME': 'A U Thor', 'GIT_AUTHOR_EMAIL': 'a@x',
+            'GIT_COMMITTER_NAME': 'C O Mitter', 'GIT_COMMITTER_EMAIL': 'c@x',
+            'GIT_AUTHOR_DATE': '2024-01-01T00:00:00+00:00',
+            'GIT_COMMITTER_DATE': '2024-01-01T00:00:00+00:00', **(env or {})})
+
+
+def make_repo(tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    git(repo, 'init', '-q', '-b', 'main')
+    (repo / 'a.txt').write_text('one\ntwo\nthree\n')
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-q', '-m', 'root\n\nbody line')
+    git(repo, 'checkout', '-q', '-b', 'side')
+    (repo / 'b.txt').write_text('side\n')
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-q', '-m', 'side commit')
+    git(repo, 'checkout', '-q', 'main')
+    (repo / 'a.txt').write_text('one\nTWO\nthree\n')
+    git(repo, 'commit', '-q', '-am', 'main commit')
+    git(repo, 'merge', '-q', '--no-ff', 'side', '-m', 'merge side')
+    (repo / 'pic.png').write_bytes(PNG)
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-q', '-m', 'add pic')
+    return repo
+
+
+def test_lanes_merge(tmp_path):
+    repo = make_repo(tmp_path)
+    commits = wk.list_commits(repo)
+    assert len(commits) == 5
+    merge = next(c for c in commits if c['subject'] == 'merge side')
+    assert len(merge['parents']) == 2
+    assert merge['parent_lanes'] == [merge['lane'], 1]  # second parent opens a new lane
+    main = next(c for c in commits if c['subject'] == 'main commit')
+    assert main['parent_lanes'] == [main['lane']]  # first parent continues the same lane
+    root = commits[-1]
+    assert root['parents'] == [] and root['parent_lanes'] == []
+
+
+def test_endpoints(tmp_path):
+    repo = make_repo(tmp_path)
+    with serve(repo) as (proc, url):
+        commits = json.loads(get(url, '/commits'))
+        assert commits[0]['subject'] == 'add pic'
+        by_subj = {c['subject']: c for c in commits}
+        merge = by_subj['merge side']
+        detail = json.loads(get(url, f"/commit/{merge['hash']}"))
+        assert detail['author']['name'] == 'A U Thor'
+        assert detail['committer']['name'] == 'C O Mitter'
+        assert len(detail['parents']) == 2
+        assert [f['path'] for f in detail['files']] == ['b.txt']
+        diff = get(url, f"/diff/{by_subj['main commit']['hash']}")
+        assert 'diff --git a/a.txt b/a.txt' in diff
+        assert get(url, f"/diff/{by_subj['main commit']['hash']}?ignore=w") == diff
+        # context 0 drops the unchanged lines from the hunk (hunk header may still name one)
+        assert '\n one\n' not in get(url, f"/diff/{by_subj['main commit']['hash']}?context=0")
+        # word diff emits ANSI colour for changed words (converted to HTML client-side)
+        assert '\x1b[3' in get(url, f"/diff/{by_subj['main commit']['hash']}?word=word")
+        assert get(
+            url,
+            f"/file/{by_subj['main commit']['hash']}/a.txt?side=parent") == 'one\ntwo\nthree\n'
+        assert get(
+            url,
+            f"/file/{by_subj['main commit']['hash']}/a.txt?side=commit") == 'one\nTWO\nthree\n'
+        assert get(
+            url,
+            f"/blob/{by_subj['add pic']['hash']}/pic.png").startswith('data:image/png;base64,')
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            get(url, '/commit/deadbeef')
+        assert excinfo.value.code == 400
+        excinfo.value.close()
+        assert post_action(url, {'action': 'tag', 'rev': merge['hash'], 'name': 'v1'},
+                           token='auto') == json.dumps({'ok': True, 'message': 'tag done'})
+        assert any(r['name'] == 'v1' and r['kind'] == 'tag'
+                   for c in json.loads(get(url, '/commits')) for r in c['refs'])
+        assert any(r['name'] == 'main' and r.get('head') for c in json.loads(get(url, '/commits'))
+                   for r in c['refs'])
+        with pytest.raises(urllib.error.HTTPError) as excinfo:  # invalid rev -> 400
+            post_action(url, {'action': 'tag', 'rev': 'deadbeef', 'name': 'v2'}, token='auto')
+        assert excinfo.value.code == 400
+        excinfo.value.close()
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            post_action(url, {'action': 'tag', 'rev': merge['hash'], 'name': 'v3'}, token='bad')
+        assert excinfo.value.code == 403
+        excinfo.value.close()
+        # cherry-pick the main commit onto a scratch branch from root, then reset
+        git(repo, 'checkout', '-q', '-b', 'scratch', commits[-1]['hash'])
+        assert json.loads(
+            post_action(url, {'action': 'cherry-pick', 'rev': by_subj['main commit']['hash']},
+                        token='auto'))['ok'] is True
+        head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=repo, capture_output=True,
+                              text=True).stdout.strip()
+        assert json.loads(
+            post_action(url, {'action': 'reset', 'rev': head, 'mode': 'hard'},
+                        token='auto'))['ok'] is True
+        assert subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=repo, capture_output=True,
+                              text=True).stdout.strip() == head
+        git(repo, 'checkout', '-q', 'main')
+        assert json.loads(
+            post_action(url, {'action': 'revert', 'rev': by_subj['main commit']['hash']},
+                        token='auto'))['ok'] is True
+        assert json.loads(
+            post_action(
+                url, {
+                    'action': 'patch',
+                    'rev': by_subj['root']['hash'] if 'root' in by_subj else commits[-1]['hash']},
+                token='auto'))['patch'].startswith('From ')
+        with pytest.raises(urllib.error.HTTPError) as excinfo:  # bad reset mode -> 400
+            post_action(url, {'action': 'reset', 'rev': merge['hash'], 'mode': 'bogus'},
+                        token='auto')
+        assert excinfo.value.code == 400
+        excinfo.value.close()
+        urllib.request.urlopen(
+            urllib.request.Request(
+                url + '/exit', data=b'', method='POST', headers={
+                    'X-Gitwebui-Token': re.search(r"const TOKEN = '([^']+)'",
+                                                  get(url, '/')).group(1)}), timeout=5)
+
+
+def test_monaco_options(tmp_path):
+    repo = make_repo(tmp_path)
+    with serve(repo) as (proc, url):
+        page = get(url, '/')
+        for opt in ('opt-hide', 'opt-wrap', 'opt-minimap', 'opt-sticky', 'opt-fold',
+                    'opt-brackets', 'opt-lines', 'opt-resize'):
+            assert f'id={opt}' in page
+        assert 'readOnly: true' in page and 'hideUnchangedRegions' in page
+        assert 'syncSubEditors' in page  # minimap/folding must reach sub-editors
+        assert 'gitwebui-k.opts' in page  # settings persisted under k's own key
+        urllib.request.urlopen(
+            urllib.request.Request(
+                url + '/exit', data=b'', method='POST', headers={
+                    'X-Gitwebui-Token': re.search(r"const TOKEN = '([^']+)'",
+                                                  get(url, '/')).group(1)}), timeout=5)
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='node not available')
+def test_inline_js_parses(tmp_path):
+    repo = make_repo(tmp_path)
+    with serve(repo) as (proc, url):
+        html = get(url, '/')
+        script = re.findall(r'<script>(.*?)</script>', html, re.S)[-1]
+        js = tmp_path / 'page.js'
+        js.write_text(script)
+        assert subprocess.run(['node', '--check', str(js)], capture_output=True).returncode == 0
+        urllib.request.urlopen(
+            urllib.request.Request(
+                url + '/exit', data=b'', method='POST', headers={
+                    'X-Gitwebui-Token': re.search(r"const TOKEN = '([^']+)'",
+                                                  get(url, '/')).group(1)}), timeout=5)
+
+
+def test_usage(tmp_path):
+    assert subprocess.run(
+        [sys.executable, '-m', 'gitwebui.k', str(tmp_path)], capture_output=True).returncode == 2
