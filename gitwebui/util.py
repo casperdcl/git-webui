@@ -1,0 +1,123 @@
+"""Shared helpers for gitwebui: Monaco cache, language guessing, git subprocess."""
+import base64
+import hashlib
+import http.client
+import os
+import shutil
+import subprocess
+import tarfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import platformdirs
+from tqdm import tqdm
+
+LANGS = {
+    '.py': 'python', '.js': 'javascript', '.mjs': 'javascript', '.ts': 'typescript',
+    '.json': 'json', '.html': 'html', '.htm': 'html', '.css': 'css', '.md': 'markdown',
+    '.sh': 'shell', '.bash': 'shell', '.yaml': 'yaml', '.yml': 'yaml', '.toml': 'toml', '.c': 'c',
+    '.h': 'c', '.cpp': 'cpp', '.cc': 'cpp', '.rs': 'rust', '.go': 'go', '.java': 'java',
+    '.rb': 'ruby', '.php': 'php', '.lua': 'lua', '.xml': 'xml', '.sql': 'sql', '.csv': 'plaintext',
+    '.txt': 'plaintext'}
+
+SHEBANG = {
+    'python': 'python', 'python3': 'python', 'bash': 'shell', 'sh': 'shell', 'zsh': 'shell',
+    'node': 'javascript', 'ruby': 'ruby', 'perl': 'perl', 'php': 'php', 'lua': 'lua'}
+
+MONACO_VERSION = '0.52.2'
+MONACO_URL = f'https://registry.npmjs.org/monaco-editor/-/monaco-editor-{MONACO_VERSION}.tgz'
+MONACO_SHA512 = ('GEQWEZmfkOGLdd3XK8ryrfWz3AIP8YymVXiPHEdewrUq7mh0qrKrfHLNCXcbB6sTnMLnOZ3zt'
+                 'SiKcciFUkIJwQ==')
+
+
+def ensure_monaco():
+    """Fetch Monaco min/vs once into ~/.cache/gitwebui/monaco; None for CDN fallback."""
+    cache = Path(platformdirs.user_cache_dir('gitwebui', 'python')) / 'monaco'
+    dest = cache / f'monaco-{MONACO_VERSION}' / 'min' / 'vs'
+    if (dest / 'loader.js').is_file():
+        return dest
+    tmpdir = cache / f'.monaco-{MONACO_VERSION}.tmp'
+    tgz = tmpdir.with_suffix('.tgz')
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        offset, total = 0, None  # resume with Range requests if the connection drops
+        with tqdm(total=None, unit='B', unit_scale=True, desc='Downloading Monaco') as bar:
+            for attempt in range(5):
+                try:
+                    req = urllib.request.Request(
+                        MONACO_URL, headers={'Range': f'bytes={offset}-'} if offset else {})
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        if resp.status == 206:  # resumed: Content-Range carries the full size
+                            total = int(resp.headers['Content-Range'].rsplit('/', 1)[-1])
+                        else:  # server ignored Range: restart from scratch
+                            total = int(resp.headers.get('Content-Length') or 0)
+                            offset = 0
+                        bar.total = total or None
+                        bar.n = offset
+                        with open(tgz, 'ab' if offset else 'wb') as fh:
+                            while chunk := resp.read(65536):
+                                fh.write(chunk)
+                                bar.update(len(chunk))
+                    if total and tgz.stat().st_size < total:  # silent early EOF
+                        raise OSError('incomplete download')
+                    break
+                except (OSError, urllib.error.URLError, http.client.HTTPException):
+                    offset = tgz.stat().st_size if tgz.exists() else 0
+                    if offset >= (total or 1 << 62) or attempt == 4:
+                        raise
+                    time.sleep(2**attempt)
+        if hashlib.sha512(tgz.read_bytes()).digest() != base64.b64decode(MONACO_SHA512):
+            raise ValueError('Monaco checksum mismatch')
+        tmpdir.mkdir(exist_ok=True)
+        with tarfile.open(tgz) as tar:
+            members = [m for m in tar.getmembers() if m.name.startswith('package/min/vs/')]
+            tar.extractall(tmpdir, members=members, filter='data')
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(tmpdir / 'package' / 'min' / 'vs', dest)
+        for old in cache.glob('monaco-*'):  # drop stale versions
+            if old != dest.parent.parent:
+                shutil.rmtree(old, ignore_errors=True)
+    except (OSError, ValueError, urllib.error.URLError, tarfile.TarError):
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        tgz.unlink(missing_ok=True)
+        return None
+    finally:
+        tgz.unlink(missing_ok=True)
+    return dest
+
+
+def guess_lang(path, text):
+    if text.startswith('#!'):
+        tokens = text.splitlines()[0][2:].split()  # e.g. ['/usr/bin/env', '-S', 'python3', '-u']
+        interp = next((t.rsplit('/', 1)[-1] for t in reversed(tokens) if not t.startswith('-')),
+                      '')
+        if interp in SHEBANG:
+            return SHEBANG[interp]
+    if lang := LANGS.get(Path(path).suffix.lower()):
+        return lang
+    if Path(path).name == '.gitconfig' or Path(path).suffix.lower() == '.ini':
+        return 'ini'
+    if first := text.lstrip().splitlines()[:1]:
+        if first[0].startswith(('{', '[')):
+            return 'json'
+        if first[0].startswith('<'):
+            return 'xml'
+    return 'plaintext'
+
+
+def run_git(repo, *args, check=True, text=True):
+    """Run git in repo; return stdout (str/bytes) or raise RuntimeError(stderr)."""
+    res = subprocess.run(['git', *args], cwd=repo, capture_output=True)
+    if check and res.returncode:
+        raise RuntimeError(res.stderr.decode('utf-8', errors='replace').strip())
+    return res.stdout.decode('utf-8', errors='replace') if text else res.stdout
+
+
+def verify_rev(repo, rev):
+    """Return the full commit hash for rev, or None if it is not a commit."""
+    try:
+        return run_git(repo, 'rev-parse', '--verify', f'{rev}^{{commit}}').strip() or None
+    except RuntimeError:
+        return None

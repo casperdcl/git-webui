@@ -10,22 +10,19 @@ import threading
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
-from pathlib import Path
 
 import pytest
 
-import webmerge as wm
-
-SCRIPT = Path(wm.__file__).resolve()
+from gitwebui import merge as wm
 
 
 @contextmanager
 def serve(*args):
     proc = subprocess.Popen(
-        [sys.executable, str(SCRIPT), *map(str, args)],
+        [sys.executable, '-m', 'gitwebui.merge', *map(str, args)],
         stdout=subprocess.PIPE,
         text=True,
-        env={**os.environ, 'WEBMERGE_NO_BROWSER': '1'},
+        env={**os.environ, 'GITWEBUI_NO_BROWSER': '1'},
     )
     lines = queue.Queue()
     threading.Thread(target=lambda: [lines.put(line) for line in proc.stdout], daemon=True).start()
@@ -49,7 +46,7 @@ def post(url, path, data=b'', token='bad'):
     if token == 'auto':
         token = re.search(r"const TOKEN = '([^']+)'", get(url, '/')).group(1)
     req = urllib.request.Request(url + path, data=data, method='POST',
-                                 headers={'X-Webmerge-Token': token})
+                                 headers={'X-Gitwebui-Token': token})
     return urllib.request.urlopen(req, timeout=5).read().decode()
 
 
@@ -86,7 +83,7 @@ def test_guess_lang(path, text, expected):
 
 def test_read_missing_and_binary(tmp_path):
     assert wm.read(tmp_path / 'nope') == ''
-    for data in (b'\x00\x01', b'a' * 8193 + b'\x00', b'caf\xe9\n'):
+    for data in (b'\x00\x01', b'a'*8193 + b'\x00', b'caf\xe9\n'):
         p = tmp_path / 'bin'
         p.write_bytes(data)
         with pytest.raises(ValueError):
@@ -94,23 +91,25 @@ def test_read_missing_and_binary(tmp_path):
 
 
 def test_usage():
-    assert subprocess.run([sys.executable, str(SCRIPT)], capture_output=True).returncode == 2
+    assert subprocess.run([sys.executable, '-m', 'gitwebui.merge'],
+                          capture_output=True).returncode == 2
 
 
-@pytest.mark.parametrize('base,local,remote,expected', [
-    ('1\n2\n3\n', 'L\n2\n3\n', '1\n2\nR\n', 'L\n2\nR\n'),  # disjoint changes
-    ('1\n2\n', 'X\n2\n', 'X\n2\n', 'X\n2\n'),           # same change
-    ('1\n2\n', 'L\n2\n', 'R\n2\n', '1\n2\n'),           # conflicting: keep base
-    ('1\n', '1\nL\n', '1\n', '1\nL\n'),                   # trailing insert
-    ('', '', '', ''),])
+@pytest.mark.parametrize(
+    'base,local,remote,expected',
+    [
+        ('1\n2\n3\n', 'L\n2\n3\n', '1\n2\nR\n', 'L\n2\nR\n'),  # disjoint changes
+        ('1\n2\n', 'X\n2\n', 'X\n2\n', 'X\n2\n'),  # same change
+        ('1\n2\n', 'L\n2\n', 'R\n2\n', '1\n2\n'),  # conflicting: keep base
+        ('1\n', '1\nL\n', '1\n', '1\nL\n'),  # trailing insert
+        ('', '', '', ''),])
 def test_auto_merge(base, local, remote, expected):
     assert wm.auto_merge(base, local, remote) == expected
 
 
-@pytest.mark.parametrize('text,expected', [
-    ('<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> side\n', True),
-    ('||||||| base\n', True),
-    ('a ======= b\n', False), ('========\n', False), ('x\n', False)])
+@pytest.mark.parametrize('text,expected', [('<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> side\n', True),
+                                           ('||||||| base\n', True), ('a ======= b\n', False),
+                                           ('========\n', False), ('x\n', False)])
 def test_has_markers(text, expected):
     assert wm.has_markers(text) is expected
 
@@ -147,10 +146,9 @@ def test_multi_dir(tmp_path):
     (right / 'added.txt').write_text('added\n')
     (left / 'sub' / 'gone.txt').write_text('gone\n')
     with serve(left, right) as (proc, url):
-        assert json.loads(get(url, '/files')) == [
-            {'name': 'added.txt', 'status': 'added'},
-            {'name': 'changed.txt', 'status': 'modified'},
-            {'name': 'sub/gone.txt', 'status': 'deleted'}]
+        assert json.loads(get(url, '/files')) == [{'name': 'added.txt', 'status': 'added'},
+                                                  {'name': 'changed.txt', 'status': 'modified'},
+                                                  {'name': 'sub/gone.txt', 'status': 'deleted'}]
         assert get(url, '/file/left/changed.txt') == 'old\n'
         assert get(url, '/file/right/changed.txt') == 'new\n'
         assert get(url, '/file/right/added.txt') == 'added\n'
@@ -166,7 +164,7 @@ def test_monaco_served_from_cache(tmp_path):
         loader = get(url, '/vs/loader.js')
         assert len(loader) > 1000 and 'AMDLoader' in loader
         with pytest.raises(urllib.error.HTTPError) as excinfo:  # path traversal blocked
-            get(url, '/vs/../../webmerge.py')
+            get(url, '/vs/../../merge.py')
         assert excinfo.value.code == 404
         excinfo.value.close()
         assert post(url, '/exit', token='auto') == 'ok'
@@ -228,16 +226,16 @@ def test_save_bad_requests(tmp_path):
     paths = make_files(tmp_path, old='old\n', new='new\n')
     with serve(paths['old'], paths['new']) as (proc, url):
         token = re.search(r"const TOKEN = '([^']+)'", get(url, '/')).group(1)
-        auth = f'X-Webmerge-Token: {token}\r\n'.encode()
+        auth = f'X-Gitwebui-Token: {token}\r\n'.encode()
 
         def req(extra, auth=auth):
             return b'POST /save HTTP/1.1\r\nHost: x\r\n' + auth + extra
 
         assert '400' in raw_post(url, req(b'Connection: close\r\n\r\nhi'))
         assert '400' in raw_post(url, req(b'Content-Length: abc\r\nConnection: close\r\n\r\n'))
-        bad = b'X-Webmerge-Token: bad\r\n'
-        assert '403' in raw_post(url, req(
-            b'Content-Length: 2\r\nConnection: close\r\n\r\nhi', bad))
+        bad = b'X-Gitwebui-Token: bad\r\n'
+        assert '403' in raw_post(url, req(b'Content-Length: 2\r\nConnection: close\r\n\r\nhi',
+                                          bad))
         assert paths['new'].read_text() == 'new\n'  # server still up, file untouched
         assert post(url, '/exit', token='auto') == 'ok'
 
