@@ -88,6 +88,17 @@ def ensure_monaco():
     return dest
 
 
+def read(path):
+    p = Path(path)
+    data = p.read_bytes() if p.is_file() else b''
+    if b'\x00' in data:
+        raise ValueError(f'binary file: {path}')
+    try:
+        return data.decode('utf-8')
+    except UnicodeDecodeError:
+        raise ValueError(f'non-UTF-8 file: {path}') from None
+
+
 def guess_lang(path, text):
     if text.startswith('#!'):
         tokens = text.splitlines()[0][2:].split()  # e.g. ['/usr/bin/env', '-S', 'python3', '-u']

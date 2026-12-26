@@ -25,6 +25,7 @@ classifiers = [
 dev = ['pytest>=7']
 
 [project.scripts]
+git-webui-diff = 'gitwebui.diff:main'
 git-webui-merge = 'gitwebui.merge:main'
 git-webui-k = 'gitwebui.k:main'
 

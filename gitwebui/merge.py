@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from .util import MONACO_VERSION, ensure_monaco, guess_lang
+from .util import MONACO_VERSION, ensure_monaco, guess_lang, read
 
 # __MODE__: replaced with 'merge' or 'diff' by server
 HTML = '''<!doctype html><title>git-webui-merge</title><!-- # noqa: E501 -->
@@ -163,17 +163,6 @@ require(['vs/editor/editor.main'], async () => {
     await fetch('/exit', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN}}); window.close(); };
   setInterval(() => fetch('/ping'), 2000); // server exits once the tab closes
 });</script>'''
-
-
-def read(path):
-    p = Path(path)
-    data = p.read_bytes() if p.is_file() else b''
-    if b'\x00' in data:
-        raise ValueError(f'binary file: {path}')
-    try:
-        return data.decode('utf-8')
-    except UnicodeDecodeError:
-        raise ValueError(f'non-UTF-8 file: {path}') from None
 
 
 def has_markers(text):

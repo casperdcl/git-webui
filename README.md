@@ -14,16 +14,9 @@ Serves a [Monaco editor](https://microsoft.github.io/monaco-editor/) in the brow
   - merge: BASE↔LOCAL & BASE↔REMOTE diff editors
   - diff: similar to [webdiff](https://pypi.org/project/webdiff/)
 
-### Configuration
+## diff
 
-```sh
-git config --global merge.tool git-webui-merge
-git config --global mergetool.git-webui-merge.cmd 'git-webui-merge "$LOCAL" "$BASE" "$REMOTE" "$MERGED"'
-git config --global mergetool.git-webui-merge.trustExitCode true
-
-git config --global difftool.git-webui-merge.cmd 'git-webui-merge "$LOCAL" "$REMOTE"'
-git config --global difftool.git-webui-merge.trustExitCode true
-```
+git `difftool`: `git-webui-diff LOCAL REMOTE` shows a Monaco diff with both sides editable, same view/hide-unchanged/context/wrap/minimap/sticky/folding/brackets/line-number options as merge, persisted in `localStorage`. Save & Exit writes both shown sides back atomically; Exit without Saving leaves them untouched.
 
 ## k
 
@@ -35,6 +28,13 @@ Web UI port of [`gitk`](https://git-scm.com/docs/gitk).
 
 ```sh
 pip install git-webui
+
+git config --global merge.tool git-webui
+git config --global mergetool.git-webui.cmd 'git-webui-merge "$LOCAL" "$BASE" "$REMOTE" "$MERGED"'
+git config --global mergetool.git-webui.trustExitCode true
+
+git config --global diff.tool git-webui
+git config --global difftool.git-webui.cmd 'git-webui-diff "$LOCAL" "$REMOTE"'
 ```
 
 ## Development
