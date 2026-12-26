@@ -180,6 +180,7 @@ def test_inline_js_parses(tmp_path):
         js = tmp_path / 'page.js'
         js.write_text(script)
         assert subprocess.run(['node', '--check', str(js)], capture_output=True).returncode == 0
+        assert 'syncSubEditors' in html  # minimap/folding must reach sub-editors
         assert post(url, '/exit', token='auto') == 'ok'
 
 

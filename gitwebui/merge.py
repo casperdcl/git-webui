@@ -66,11 +66,17 @@ require(['vs/editor/editor.main'], async () => {
     bracketPairColorization: {enabled: opts.brackets}, lineNumbers: opts.lines,
     enableSplitViewResizing: opts.resize, quickSuggestions: {other: false, comments: false, strings: false},
     suggestions: {showStatusBar: false}});
+  const syncSubEditors = e => {  // DiffEditor forces folding/minimap off (sticky too with hideUnchanged)
+    for (const sub of [e.getOriginalEditor(), e.getModifiedEditor()])
+      sub.updateOptions({minimap: {enabled: opts.minimap}, folding: opts.fold,
+        bracketPairColorization: {enabled: opts.brackets},
+        stickyScroll: {enabled: opts.sticky && !opts.hide}}); };
   const applyOptions = () => {
     for (const e of allEditors) e.updateOptions(editorOpts());
-    for (const e of diffEditors) e.updateOptions({renderSideBySide: opts.view === 'side',
+    for (const e of diffEditors) { e.updateOptions({renderSideBySide: opts.view === 'side',
       useInlineViewWhenSpaceIsLimited: opts.view === 'inline', hideUnchangedRegions: {enabled: opts.hide,
       contextLineCount: opts.context, minimumLineCount: 10, revealLineCount: 10}});
+      syncSubEditors(e); }
   };
   const saveOpts = () => { if (opts.persist) localStorage.setItem('gitwebui-merge.opts', JSON.stringify(opts));
     else localStorage.removeItem('gitwebui-merge.opts'); };
@@ -81,7 +87,7 @@ require(['vs/editor/editor.main'], async () => {
        hideUnchangedRegions: {enabled: opts.hide, contextLineCount: opts.context,
          minimumLineCount: 10, revealLineCount: 10}});
     e.setModel({original: monaco.editor.createModel(a, lang), modified: monaco.editor.createModel(b, lang)});
-    allEditors.push(e); diffEditors.push(e); return e; };
+    syncSubEditors(e); allEditors.push(e); diffEditors.push(e); return e; };
   const bind = (id, key, parse = v => v) => { const el = document.getElementById(id);
     el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key];
     el.onchange = () => { opts[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
