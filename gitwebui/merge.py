@@ -139,13 +139,21 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
       const changes = await diffEditor.getLineChanges();
       if (!changes?.length) { document.getElementById('status').textContent = 'No changes to take'; return; }
       const pos = diffEditor.getOriginalEditor().getPosition()?.lineNumber ?? 1;
-      const change = changes.find(c => pos >= c.originalRange.startLineNumber && pos <= c.originalRange.endLineNumber) || changes[0];
+      const change = changes.find(c => pos >= c.originalRange.startLineNumber
+        && pos <= Math.max(c.originalRange.endLineNumber, c.originalRange.startLineNumber)) || changes[0];
       const NL = String.fromCharCode(10);
       const baseLines = b.split(NL).slice(change.originalRange.startLineNumber - 1, change.originalRange.endLineNumber);
       const sideLines = (side === 'local' ? l : r).split(NL).slice(change.modifiedRange.startLineNumber - 1, change.modifiedRange.endLineNumber);
-      const text = result.getValue(), at = text.indexOf(baseLines.join(NL));
-      if (at < 0) { document.getElementById('status').textContent = 'Hunk not found in RESULT (already edited?)'; return; }
-      result.setValue(text.slice(0, at) + sideLines.join(NL) + text.slice(at + baseLines.join(NL).length));
+      const text = result.getValue(), needle = baseLines.join(NL);
+      if (!needle) {  // pure insertion: insert before the base line the range points at
+        const lines = text.split(NL); lines.splice(change.originalRange.startLineNumber - 1, 0, ...sideLines);
+        result.setValue(lines.join(NL)); return; }
+      const atts = []; for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) atts.push(at);
+      if (!atts.length) { document.getElementById('status').textContent = 'Hunk not found in RESULT (already edited?)'; return; }
+      const target = change.originalRange.startLineNumber - 1;  // nearest occurrence to the change's base line
+      const lineOf = at => text.slice(0, at).split(NL).length - 1;
+      const at = atts.sort((x, y) => Math.abs(lineOf(x) - target) - Math.abs(lineOf(y) - target) || x - y)[0];
+      result.setValue(text.slice(0, at) + sideLines.join(NL) + text.slice(at + needle.length));
     };
     document.getElementById('take-local').onclick = () => takeHunk(localDiff, 'local');
     document.getElementById('take-remote').onclick = () => takeHunk(remoteDiff, 'remote');
