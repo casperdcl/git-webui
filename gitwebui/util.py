@@ -10,6 +10,7 @@ import tarfile
 import time
 import urllib.error
 import urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import platformdirs
@@ -31,6 +32,15 @@ def save_settings(app, data):
     path = settings_path(app)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data))
+
+
+def bind_server(handler_class, start=44884):
+    for port in range(start, start + 100):
+        try:
+            return ThreadingHTTPServer(('127.0.0.1', port), handler_class)
+        except OSError:
+            continue
+    raise RuntimeError(f'no free port from {start}')
 
 
 LANGS = {

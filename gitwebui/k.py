@@ -734,7 +734,7 @@ def main():
             except RuntimeError as e:
                 self.send_json({'ok': False, 'error': str(e)})  # stay up: conflict etc.
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server = bind_server(Handler)
     url = f'http://127.0.0.1:{server.server_address[1]}/'
     print(f'git-webui-k: {repo} — {args.limit} commits at {url}', flush=True)
     opener = next((w for n in ('termux-open', 'xdg-open', 'open') if (w := shutil.which(n))), None)
