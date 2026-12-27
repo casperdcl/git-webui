@@ -14,7 +14,7 @@ import sys
 import tempfile
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -392,7 +392,10 @@ def main():
         server.shutdown()
 
     threading.Thread(target=idle_watch, daemon=True).start()
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("Ctrl+C")
     return 0 if saved else 1
 
 
