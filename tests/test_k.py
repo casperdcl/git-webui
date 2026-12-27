@@ -172,6 +172,29 @@ def test_endpoints(tmp_path):
                                                   get(url, '/')).group(1)}), timeout=5)
 
 
+def test_save_file_unstaged(tmp_path):
+    repo = make_repo(tmp_path)
+    (repo / 'a.txt').write_text('edited\n')  # unstaged change
+    with serve(repo) as (proc, url):
+        token = re.search(r"const TOKEN = '([^']+)'", get(url, '/')).group(1)
+        req = urllib.request.Request(
+            url + '/save-file', data=json.dumps({'rev': 'UNSTAGED', 'path': 'a.txt', 'content': 'saved\n'}).encode(),
+            method='POST', headers={'X-Gitwebui-Token': token, 'Content-Type': 'application/json'})
+        assert json.loads(urllib.request.urlopen(req, timeout=5).read()) == {'ok': True}
+        assert (repo / 'a.txt').read_text() == 'saved\n'
+        bad = urllib.request.Request(
+            url + '/save-file', data=json.dumps({'rev': 'STAGED', 'path': 'a.txt', 'content': 'no\n'}).encode(),
+            method='POST', headers={'X-Gitwebui-Token': token, 'Content-Type': 'application/json'})
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            urllib.request.urlopen(bad, timeout=5)
+        assert excinfo.value.code == 400
+        excinfo.value.close()
+        assert (repo / 'a.txt').read_text() == 'saved\n'
+        urllib.request.urlopen(
+            urllib.request.Request(url + '/exit', data=b'', method='POST',
+                                   headers={'X-Gitwebui-Token': token}), timeout=5)
+
+
 def test_monaco_options(tmp_path):
     repo = make_repo(tmp_path)
     with serve(repo) as (proc, url):

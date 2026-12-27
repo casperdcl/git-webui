@@ -282,6 +282,7 @@ input:disabled,select:disabled{opacity:.4}
 <label><input type=checkbox id=opt-resize checked> Resize panes</label><button id=save-settings>Save settings</button>
 <span id=status></span></header>
 <main>
+<div id=commits><div id=rows></div></div>
 <div class=bottom>
 <div id=left><div id=chead></div><div id=diffwrap><pre id=diff></pre></div>
 <div id=monaco hidden></div>
@@ -375,9 +376,9 @@ function graphSVG(cs) {  // one SVG for all rows: edges connect continuously bet
   $('rows').style.setProperty('--gw', W + 'px');
   return s + '</svg>';
 }
-function refLabel(r) {  // {name, kind, head?} from /commits
-  return (r.head ? '<span class="ref ref-head">HEAD</span>' : '')
-    + `<span class="ref ref-${r.kind}">${esc(r.name)}</span>`;
+function refLabel(r, hash) {  // {name, kind, head?} from /commits
+  return (r.head ? `<span class="ref ref-head" data-ref="HEAD" data-kind="head">HEAD</span>` : '')
+    + `<span class="ref ref-${r.kind}" data-ref="${esc(r.name)}" data-kind="${r.kind}"${r.head ? ' data-head=1' : ''}>${esc(r.name)}</span>`;
 }
 function renderCommits() {
   children = {}; for (const c of commits) for (const p of c.parents) (children[p] ||= []).push(c.hash);
@@ -390,6 +391,10 @@ function renderCommits() {
     tr.oncontextmenu = e => { e.preventDefault();
       if (!(tr.dataset.hash in PSEUDO_JS)) openMenu(e.clientX, e.clientY, tr.dataset.hash); };
   }
+  for (const el of $('rows').querySelectorAll('.ref'))
+    if (el.dataset.kind !== 'head')
+      el.oncontextmenu = e => { e.preventDefault(); e.stopPropagation();
+        openRefMenu(e.clientX, e.clientY, el.dataset.ref, el.dataset.kind, !!el.dataset.head); };
 }
 async function select(hash, keepDiffOpts = true) {
   selected = hash; renderCommits();
@@ -457,7 +462,7 @@ async function openFile(i) {
   const old = $('save-file'); if (old) old.remove();
   if (editable) { const b = document.createElement('button'); b.id = 'save-file'; b.textContent = 'Save file';
     b.onclick = async () => { const res = await fetch('/save-file', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
-        'Content-Type': 'application/json'}, body: JSON.stringify({path: f.path, content: diffEditor.getModifiedEditor().getValue()})});
+        'Content-Type': 'application/json'}, body: JSON.stringify({rev: selected, path: f.path, content: diffEditor.getModifiedEditor().getValue()})});
       $('status').textContent = res.ok ? 'Saved ' + f.path : 'Save failed'; };
     $('chead').append(b); }
 }
@@ -478,6 +483,23 @@ const syncControls = () => { for (const [el, key] of BINDINGS) {
   $('diffwrap').classList.toggle('wrap', opts.wrap); applyOptions(); };
 fetch('/settings').then(r => r.json()).then(s => { Object.assign(opts, s); syncControls(); }).catch(() => {});
 document.getElementById('save-settings').onclick = saveSettings;
+function openRefMenu(x, y, name, kind, isHead) {  // gitk head menu: branch ops only; tags: delete/copy
+  const m = $('menu');
+  const item = (label, disabled = false) => `<div ${disabled ? 'aria-disabled=true' : ''}>${esc(label)}</div>`;
+  const acts = kind === 'branch' ? ['Check out this branch', 'Rename this branch', 'Remove this branch', 'Copy branch name']
+    : kind === 'remote' ? ['Copy branch name'] : ['Delete this tag', 'Copy tag name'];
+  m.innerHTML = acts.map((a, i) => item(a, kind === 'branch' && isHead && i !== 3)).join('');
+  m.hidden = false; m.style.left = Math.min(x, innerWidth - 240) + 'px'; m.style.top = Math.min(y, innerHeight - 200) + 'px';
+  m.querySelectorAll('div').forEach((el, i) => el.onclick = () => { m.hidden = true;
+    if (el.getAttribute('aria-disabled')) return;
+    switch (acts[i]) {
+      case 'Check out this branch': doAction({action: 'checkout', name}); break;
+      case 'Rename this branch': { const n = prompt(`Rename branch ${name} to:`, name); if (n) doAction({action: 'rename-branch', name, new: n}); break; }
+      case 'Remove this branch': if (confirm(`Remove branch ${name}?`)) doAction({action: 'delete-branch', name}); break;
+      case 'Delete this tag': if (confirm(`Delete tag ${name}?`)) doAction({action: 'delete-tag', name}); break;
+      default: navigator.clipboard.writeText(name); $('status').textContent = 'Copied ' + name; break;
+    }});
+}
 async function refresh() { commits = await getJSON('/commits'); byHash = Object.fromEntries(commits.map(c => [c.hash, c])); renderCommits(); if (selected) select(selected); }
 async function doAction(body) {
   const res = await postAction(body); $('status').textContent = res.ok ? res.message || 'done' : res.error || 'failed';
@@ -512,7 +534,12 @@ function openMenu(x, y, hash) {
       case 'Revert this commit': if (confirm(`Revert ${short(hash)}?`)) doAction({action: 'revert', rev: hash}); break;
     }});
 }
-document.addEventListener('click', e => { if (!$('menu').hidden && !$('menu').contains(e.target)) $('menu').hidden = true; });
+document.addEventListener('click', e => {  // click outside editor/options/file list/chead -> unified diff
+  if (!$('menu').hidden && !$('menu').contains(e.target)) $('menu').hidden = true;
+  if (!$('monaco').hidden || !$('imgs').hidden) {
+    const keep = ['monaco', 'imgs', 'files', 'chead'].some(id => $(id).contains(e.target))
+      || e.target.closest('header');
+    if (!keep) showFullDiff(); } });
 refresh().then(() => select(commits[0].hash));
 setInterval(() => fetch('/ping'), 2000); // server exits once the tab closes
 </script>'''
@@ -678,6 +705,20 @@ def main():
                     return
                 self.send_json({'ok': True})
                 return
+            if self.path == '/save-file':  # UNSTAGED worktree edits only
+                try:
+                    body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                    target = (repo / body['path']).resolve()
+                    if (body.get('rev') != 'UNSTAGED' or not target.is_relative_to(repo)
+                            or not isinstance(body.get('content'), str)):
+                        raise ValueError
+                except (KeyError, ValueError, TypeError):
+                    self.send_text('bad request', 400)
+                    return
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(body['content'], encoding='utf-8')
+                self.send_json({'ok': True})
+                return
             if self.path == '/exit':
                 self.send_text('ok')
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -698,6 +739,22 @@ def main():
                     return
                 try:
                     self.send_json({'ok': True, 'diff': range_diff(repo, a, b)})
+                except RuntimeError as e:
+                    self.send_json({'ok': False, 'error': str(e)})
+                return
+            if action in ('checkout', 'rename-branch', 'delete-branch', 'delete-tag'):
+                name = body.get('name', '')
+                if not NAME_RE.match(name) or (action == 'rename-branch'
+                                               and not NAME_RE.match(body.get('new', ''))):
+                    self.send_json({'ok': False, 'error': f'invalid name: {name!r}'}, 400)
+                    return
+                cmds = {
+                    'checkout': ['checkout',
+                                 name], 'rename-branch': ['branch', '-m', name, body['new']],
+                    'delete-branch': ['branch', '-D', name], 'delete-tag': ['tag', '-d', name]}
+                try:
+                    run_git(repo, *cmds[action])
+                    self.send_json({'ok': True, 'message': f'{action} {name} done'})
                 except RuntimeError as e:
                     self.send_json({'ok': False, 'error': str(e)})
                 return
