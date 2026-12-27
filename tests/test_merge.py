@@ -102,6 +102,11 @@ def test_usage():
         ('1\n2\n', 'X\n2\n', 'X\n2\n', 'X\n2\n'),  # same change
         ('1\n2\n', 'L\n2\n', 'R\n2\n', '1\n2\n'),  # conflicting: keep base
         ('1\n', '1\nL\n', '1\n', '1\nL\n'),  # trailing insert
+        ('1\n2\n3\n', '1\nX\n2\n3\n', '1\n2\n3\n', '1\nX\n2\n3\n'),  # middle insert
+        ('1\n2\n3\n', '1\n2\n3\n', '1\nX\n2\n3\n', '1\nX\n2\n3\n'),  # remote insert
+        ('1\n2\n3\n', '2\n3\n', '1\n2\n3\n', '2\n3\n'),  # local delete
+        ('1\n2\n3\n', '1\n2\n3\n', '2\n3\n', '2\n3\n'),  # remote delete
+        ('1\n2\n3\n', '1\nL\n2\n3\n', '1\nR\n2\n3\n', '1\n2\n3\n'),  # both insert differently
         ('', '', '', ''),])
 def test_auto_merge(base, local, remote, expected):
     assert wm.auto_merge(base, local, remote) == expected

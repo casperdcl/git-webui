@@ -190,19 +190,16 @@ def auto_merge(base, local, remote):
 
     lm, rm = matched(ll), matched(rl)
     out, i, j, k = [], 0, 0, 0
-    while i < len(bl):
-        if i in lm and i in rm:  # line unchanged on both sides
-            out.append(bl[i])
-            i, j, k = i + 1, lm[i] + 1, rm[i] + 1
-            continue
-        i1, j1, k1 = i, j, k
-        while i < len(bl) and not (i in lm and i in rm):
-            i, j, k = i + 1, j + 1, k + 1
-        seg_b, seg_l, seg_r = bl[i1:i], ll[j1:j], rl[k1:k]
+    while True:
+        anchor = next((a for a in range(i, len(bl)) if a in lm and a in rm), None)
+        j2, k2 = (lm[anchor], rm[anchor]) if anchor is not None else (len(ll), len(rl))
+        seg_b, seg_l, seg_r = bl[i:anchor], ll[j:j2], rl[k:k2]
         out.extend(seg_r if seg_l == seg_b else seg_l if seg_r == seg_b else seg_l if seg_l ==
                    seg_r else seg_b)
-    out.extend(ll[j:] if ll[j:] == rl[k:] else ll[j:] if rl[k:] == bl[i:] else rl[k:] if ll[j:] ==
-               bl[i:] else bl[i:])
+        if anchor is None:
+            break
+        out.append(bl[anchor])
+        i, j, k = anchor + 1, j2 + 1, k2 + 1
     return ''.join(out)
 
 
