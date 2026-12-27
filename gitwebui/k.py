@@ -716,7 +716,7 @@ def main():
                     self.send_text('bad request', 400)
                     return
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(body['content'], encoding='utf-8')
+                target.write_text(body['content'], encoding='utf-8', newline='')
                 self.send_json({'ok': True})
                 return
             if self.path == '/exit':

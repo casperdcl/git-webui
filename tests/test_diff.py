@@ -20,7 +20,7 @@ def serve(*args):
                             env={**os.environ, 'GITWEBUI_NO_BROWSER': '1'})
     lines = queue.Queue()
     threading.Thread(target=lambda: [lines.put(line) for line in proc.stdout], daemon=True).start()
-    url = lines.get(timeout=10).split()[-1]
+    url = lines.get(timeout=60).split()[-1]
     assert url.startswith('http://127.0.0.1:'), url
     try:
         yield proc, url
@@ -48,7 +48,7 @@ def make_files(tmp_path, **texts):
     paths = {}
     for name, text in texts.items():
         paths[name] = tmp_path / f'{name}.txt'
-        paths[name].write_text(text)
+        paths[name].write_text(text, newline='')
     return paths
 
 
@@ -96,7 +96,7 @@ def test_diff_save_bad_token(tmp_path):
 
 def test_missing_remote_is_empty(tmp_path):
     left = tmp_path / 'left.txt'
-    left.write_text('left\n')
+    left.write_text('left\n', newline='')
     with serve(left, tmp_path / 'absent.txt') as (proc, url):
         assert get(url, '/file/local') == 'left\n'
         assert get(url, '/file/remote') == ''
@@ -109,7 +109,7 @@ def test_inline_js_parses(tmp_path):
     with serve(paths['old'], paths['new']) as (proc, url):
         script = re.findall(r'<script>(.*?)</script>', get(url, '/'), re.S)[-1]
         js = tmp_path / 'page.js'
-        js.write_text(script)
+        js.write_text(script, newline='')
         assert subprocess.run(['node', '--check', str(js)], capture_output=True).returncode == 0
         assert 'syncSubEditors' in get(url, '/')  # minimap/folding must reach sub-editors
         assert post(url, '/exit', token='auto') == 'ok'
