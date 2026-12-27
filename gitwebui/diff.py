@@ -16,7 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from .util import MONACO_VERSION, ensure_monaco, guess_lang, read
+from .util import (MONACO_VERSION, bind_server, ensure_monaco, guess_lang, load_settings, read,
+                   save_settings)
 
 HTML = '''<!doctype html><title>git-webui-diff</title><!-- # noqa: E501 -->
 <meta charset=utf-8>
@@ -30,7 +31,7 @@ main{height:calc(100vh - 52px)}#diff{height:100%}</style>
 <label><input type=checkbox id=opt-sticky> Sticky scroll</label><label><input type=checkbox id=opt-fold checked> Folding</label>
 <label><input type=checkbox id=opt-brackets checked> Brackets</label>
 <label>Line numbers <select id=opt-lines><option value=on>On</option><option value=off>Off</option><option value=relative>Relative</option></select></label>
-<label><input type=checkbox id=opt-resize checked> Resize panes</label><label><input type=checkbox id=opt-persist checked> Remember settings</label>
+<label><input type=checkbox id=opt-resize checked> Resize panes</label><button id=save-settings>Save settings</button>
 </header>
 <main><div id=diff></div></main>
 <script src="__MONACO_SRC__"></script>
@@ -42,9 +43,8 @@ require(['vs/editor/editor.main'], async () => {
   applyTheme(); scheme.addEventListener('change', applyTheme);
   const lang = await (await fetch('/lang')).text();
   const get = async p => await (await fetch(p)).text();
-  const opts = Object.assign({view: 'side', hide: false, context: 3, wrap: false, minimap: false,
-    sticky: false, fold: true, brackets: true, lines: 'on', resize: true, persist: true},
-    JSON.parse(localStorage.getItem('gitwebui-diff.opts') || '{}'));
+const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false,
+    sticky: false, fold: true, brackets: true, lines: 'on', resize: true};
   const editorOpts = () => ({automaticLayout: true, wordWrap: opts.wrap ? 'on' : 'off',
     diffWordWrap: opts.wrap ? 'on' : 'inherit', minimap: {enabled: opts.minimap},
     stickyScroll: {enabled: opts.sticky}, folding: opts.fold,
@@ -68,16 +68,22 @@ require(['vs/editor/editor.main'], async () => {
     renderSideBySide: opts.view === 'side', useInlineViewWhenSpaceIsLimited: opts.view === 'inline',
     hideUnchangedRegions: {enabled: opts.hide, contextLineCount: opts.context,
       minimumLineCount: 10, revealLineCount: 10}}); syncSubEditors(); };
-  const saveOpts = () => { if (opts.persist) localStorage.setItem('gitwebui-diff.opts', JSON.stringify(opts));
-    else localStorage.removeItem('gitwebui-diff.opts'); };
-  const bind = (id, key, parse = v => v) => { const el = document.getElementById(id);
+  const saveSettings = async () => { await fetch('/settings', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
+    'Content-Type': 'application/json'}, body: JSON.stringify(opts)}); };
+  const BINDINGS = [];
+  const bind = (id, key, parse = v => v) => { const el = document.getElementById(id); BINDINGS.push([el, key]);
     el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key];
     el.onchange = () => { opts[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
-      applyOptions(); saveOpts(); }; };
+      applyOptions(); }; };
+  const syncControls = () => { for (const [el, key] of BINDINGS) {
+      el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key]; }
+    applyOptions(); };
+  fetch('/settings').then(r => r.json()).then(s => { Object.assign(opts, s); syncControls(); }).catch(() => {});
   bind('opt-view', 'view'); bind('opt-hide', 'hide'); bind('opt-context', 'context', Number);
   bind('opt-wrap', 'wrap'); bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky');
   bind('opt-fold', 'fold'); bind('opt-brackets', 'brackets'); bind('opt-lines', 'lines');
-  bind('opt-resize', 'resize'); bind('opt-persist', 'persist');
+  bind('opt-resize', 'resize');
+    document.getElementById('save-settings').onclick = saveSettings;
   document.getElementById('save').onclick = async e => {  // write both shown sides back
     e.target.disabled = true;
     const res = await fetch('/save', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
@@ -132,7 +138,9 @@ def main():
 
         def do_GET(self):
             nonlocal last_ping
-            if self.path == '/':
+            if self.path == '/settings':
+                self.send_text(json.dumps(load_settings('gitwebui-diff')))
+            elif self.path == '/':
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.end_headers()
@@ -164,6 +172,15 @@ def main():
         def do_POST(self):
             if self.headers.get('X-Gitwebui-Token') != token:
                 self.send_text('forbidden', 403)
+                return
+            if self.path == '/settings':
+                try:
+                    save_settings('gitwebui-diff',
+                                  json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                except (KeyError, ValueError, TypeError):
+                    self.send_text('bad request', 400)
+                    return
+                self.send_text('ok')
                 return
             if self.path == '/save':
                 try:

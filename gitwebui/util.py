@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import http.client
+import json
 import os
 import shutil
 import subprocess
@@ -13,6 +14,24 @@ from pathlib import Path
 
 import platformdirs
 from tqdm import tqdm
+
+
+def settings_path(app):
+    return platformdirs.user_config_path('gitwebui', 'git') / f'{app}.opts'
+
+
+def load_settings(app):
+    try:
+        return json.loads(settings_path(app).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(app, data):
+    path = settings_path(app)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
 
 LANGS = {
     '.py': 'python', '.js': 'javascript', '.mjs': 'javascript', '.ts': 'typescript',
@@ -33,8 +52,8 @@ MONACO_SHA512 = ('GEQWEZmfkOGLdd3XK8ryrfWz3AIP8YymVXiPHEdewrUq7mh0qrKrfHLNCXcbB6
 
 
 def ensure_monaco():
-    """Fetch Monaco min/vs once into ~/.cache/gitwebui/monaco; None for CDN fallback."""
-    cache = Path(platformdirs.user_cache_dir('gitwebui', 'python')) / 'monaco'
+    """Fetch Monaco min/vs once into the user cache; None for CDN fallback."""
+    cache = platformdirs.user_cache_path('gitwebui', 'git') / 'monaco'
     dest = cache / f'monaco-{MONACO_VERSION}' / 'min' / 'vs'
     if (dest / 'loader.js').is_file():
         return dest

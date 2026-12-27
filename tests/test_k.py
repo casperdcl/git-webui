@@ -179,9 +179,13 @@ def test_monaco_options(tmp_path):
         for opt in ('opt-hide', 'opt-wrap', 'opt-minimap', 'opt-sticky', 'opt-fold',
                     'opt-brackets', 'opt-lines', 'opt-resize'):
             assert f'id={opt}' in page
+        assert 'id=save-settings' in page  # one-off save, per-app key
+        assert 'persist' not in page
+        assert 'id=opt-view' not in page  # inline-only
         assert 'readOnly: true' in page and 'hideUnchangedRegions' in page
         assert 'syncSubEditors' in page  # minimap/folding must reach sub-editors
-        assert 'gitwebui-k.opts' in page  # settings persisted under k's own key
+        assert "fetch('/settings')" in page  # settings persisted server-side, not localStorage
+        assert 'localStorage' not in page
         urllib.request.urlopen(
             urllib.request.Request(
                 url + '/exit', data=b'', method='POST', headers={

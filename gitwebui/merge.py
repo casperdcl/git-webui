@@ -18,7 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from .util import MONACO_VERSION, ensure_monaco, guess_lang, read
+from .util import (MONACO_VERSION, bind_server, ensure_monaco, guess_lang, load_settings, read,
+                   save_settings)
 
 # __MODE__: replaced with 'merge' or 'diff' by server
 HTML = '''<!doctype html><title>git-webui-merge</title><!-- # noqa: E501 -->
@@ -37,7 +38,7 @@ main h2{margin:0;padding:4px 8px;font-size:12px;background:var(--pane,#eee)}@med
 <label><input type=checkbox id=opt-sticky> Sticky scroll</label><label><input type=checkbox id=opt-fold checked> Folding</label>
 <label><input type=checkbox id=opt-brackets checked> Brackets</label>
 <label>Line numbers <select id=opt-lines><option value=on>On</option><option value=off>Off</option><option value=relative>Relative</option></select></label>
-<label><input type=checkbox id=opt-resize checked> Resize panes</label><label><input type=checkbox id=opt-persist checked> Remember settings</label>
+<label><input type=checkbox id=opt-resize checked> Resize panes</label><button id=save-settings>Save settings</button>
 <span id=status></span></header>
 <main>
 <div id=diff-pane hidden><div id=multi-bar hidden><select id=files></select><span id=file-status></span></div><div class=ed id=diff></div></div>
@@ -56,9 +57,8 @@ require(['vs/editor/editor.main'], async () => {
   applyTheme(); scheme.addEventListener('change', applyTheme);
   const lang = await (await fetch('/lang')).text();
   const get = async p => await (await fetch(p)).text();
-  const opts = Object.assign({view: 'side', hide: false, context: 3, wrap: false, minimap: false,
-    sticky: false, fold: true, brackets: true, lines: 'on', resize: true, persist: true},
-    JSON.parse(localStorage.getItem('gitwebui-merge.opts') || '{}'));
+const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false,
+    sticky: false, fold: true, brackets: true, lines: 'on', resize: true};
   const allEditors = [], diffEditors = [];
   const editorOpts = () => ({automaticLayout: true, wordWrap: opts.wrap ? 'on' : 'off',
     diffWordWrap: opts.wrap ? 'on' : 'inherit', minimap: {enabled: opts.minimap},
@@ -78,8 +78,8 @@ require(['vs/editor/editor.main'], async () => {
       contextLineCount: opts.context, minimumLineCount: 10, revealLineCount: 10}});
       syncSubEditors(e); }
   };
-  const saveOpts = () => { if (opts.persist) localStorage.setItem('gitwebui-merge.opts', JSON.stringify(opts));
-    else localStorage.removeItem('gitwebui-merge.opts'); };
+  const saveSettings = async () => { await fetch('/settings', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
+    'Content-Type': 'application/json'}, body: JSON.stringify(opts)}); };
   const mkDiff = (id, a, b, editable = false) => {
     const e = monaco.editor.createDiffEditor(document.getElementById(id),
       {originalEditable: false, modifiedEditable: editable, ...editorOpts(),
@@ -88,14 +88,20 @@ require(['vs/editor/editor.main'], async () => {
          minimumLineCount: 10, revealLineCount: 10}});
     e.setModel({original: monaco.editor.createModel(a, lang), modified: monaco.editor.createModel(b, lang)});
     syncSubEditors(e); allEditors.push(e); diffEditors.push(e); return e; };
-  const bind = (id, key, parse = v => v) => { const el = document.getElementById(id);
+  const BINDINGS = [];
+  const bind = (id, key, parse = v => v) => { const el = document.getElementById(id); BINDINGS.push([el, key]);
     el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key];
     el.onchange = () => { opts[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
-      applyOptions(); saveOpts(); }; };
+      applyOptions(); }; };
+  const syncControls = () => { for (const [el, key] of BINDINGS) {
+      el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key]; }
+    applyOptions(); };
+  fetch('/settings').then(r => r.json()).then(s => { Object.assign(opts, s); syncControls(); }).catch(() => {});
   bind('opt-view', 'view'); bind('opt-hide', 'hide'); bind('opt-context', 'context', Number);
   bind('opt-wrap', 'wrap'); bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky');
   bind('opt-fold', 'fold'); bind('opt-brackets', 'brackets'); bind('opt-lines', 'lines');
-  bind('opt-resize', 'resize'); bind('opt-persist', 'persist');
+  bind('opt-resize', 'resize');
+    document.getElementById('save-settings').onclick = saveSettings;
   if ('__MODE__' === 'multi') {
     document.getElementById('merge-controls').hidden = true;
     document.getElementById('result-pane').hidden = true;
@@ -277,7 +283,9 @@ def main():
 
         def do_GET(self):
             nonlocal last_ping
-            if self.path == '/':
+            if self.path == '/settings':
+                self.send_text(json.dumps(load_settings('gitwebui-merge')))
+            elif self.path == '/':
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.end_headers()
@@ -317,6 +325,15 @@ def main():
             nonlocal saved
             if self.headers.get('X-Gitwebui-Token') != token:
                 self.send_text('forbidden', 403)
+                return
+            if self.path == '/settings':
+                try:
+                    save_settings('gitwebui-merge',
+                                  json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                except (KeyError, ValueError, TypeError):
+                    self.send_text('bad request', 400)
+                    return
+                self.send_text('ok')
                 return
             if self.path == '/save':
                 try:

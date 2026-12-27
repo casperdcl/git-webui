@@ -18,7 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .util import MONACO_VERSION, ensure_monaco, guess_lang, run_git, verify_rev
+from .util import (MONACO_VERSION, bind_server, ensure_monaco, guess_lang, load_settings, run_git,
+                   save_settings, verify_rev)
 
 IMAGE_TYPES = {
     '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
@@ -294,12 +295,15 @@ const TOKEN = '__TOKEN__';
 const $ = id => document.getElementById(id);
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const short = h => h.slice(0, 7);
+const PSEUDO_JS = {STAGED: 1, UNSTAGED: 1};
 let commits = [], byHash = {}, children = {}, selected = null, detail = null, diffEditor = null, monacoReady = null;
-const opts = Object.assign({view: 'side', hide: false, context: 3, ignore: '', word: '', inter: 0,
+const opts = {hide: false, context: 3, ignore: '', word: '', inter: 0,
   wrap: false, minimap: false, sticky: false, fold: true, brackets: true, lines: 'on',
-  resize: true, persist: true}, JSON.parse(localStorage.getItem('gitwebui-k.opts') || '{}'));
-const saveOpts = () => { if (opts.persist) localStorage.setItem('gitwebui-k.opts', JSON.stringify(opts));
-  else localStorage.removeItem('gitwebui-k.opts'); };
+  resize: true};
+const saveSettings = async () => {
+  const res = await fetch('/settings', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
+    'Content-Type': 'application/json'}, body: JSON.stringify(opts)});
+  $('status').textContent = res.ok ? 'Settings saved' : 'Failed to save settings'; };
 const editorOpts = () => ({automaticLayout: true, wordWrap: opts.wrap ? 'on' : 'off',
   diffWordWrap: opts.wrap ? 'on' : 'inherit', minimap: {enabled: opts.minimap},
   stickyScroll: {enabled: opts.sticky}, folding: opts.fold,
@@ -448,17 +452,32 @@ async function openFile(i) {
   const lang = await (await fetch(`/lang?path=${encodeURIComponent(f.path)}`)).text();
   diffEditor.setModel({original: monaco.editor.createModel(parent, lang),
     modified: monaco.editor.createModel(current, lang)});
+  const editable = selected === 'UNSTAGED';  // worktree side only; index side stays read-only
+  diffEditor.getModifiedEditor().updateOptions({readOnly: !editable});
+  const old = $('save-file'); if (old) old.remove();
+  if (editable) { const b = document.createElement('button'); b.id = 'save-file'; b.textContent = 'Save file';
+    b.onclick = async () => { const res = await fetch('/save-file', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
+        'Content-Type': 'application/json'}, body: JSON.stringify({path: f.path, content: diffEditor.getModifiedEditor().getValue()})});
+      $('status').textContent = res.ok ? 'Saved ' + f.path : 'Save failed'; };
+    $('chead').append(b); }
 }
-const bind = (id, key, parse = v => v) => { const el = $(id);
+const BINDINGS = [];
+const bind = (id, key, parse = v => v) => { const el = $(id); BINDINGS.push([el, key]);
   el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key];
   el.onchange = () => { opts[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
-    applyOptions(); saveOpts();
+    applyOptions();
+    if (key === 'wrap') $('diffwrap').classList.toggle('wrap', opts.wrap);
     if (['context', 'ignore', 'word', 'inter'].includes(key) && $('monaco').hidden) showFullDiff(); }; };
 bind('opt-hide', 'hide'); bind('opt-context', 'context', Number);
 bind('opt-ignore', 'ignore'); bind('opt-word', 'word'); bind('opt-inter', 'inter', Number);
 bind('opt-wrap', 'wrap'); bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky');
 bind('opt-fold', 'fold'); bind('opt-brackets', 'brackets'); bind('opt-lines', 'lines');
-bind('opt-resize', 'resize'); bind('opt-persist', 'persist');
+bind('opt-resize', 'resize');
+const syncControls = () => { for (const [el, key] of BINDINGS) {
+    el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key]; }
+  $('diffwrap').classList.toggle('wrap', opts.wrap); applyOptions(); };
+fetch('/settings').then(r => r.json()).then(s => { Object.assign(opts, s); syncControls(); }).catch(() => {});
+document.getElementById('save-settings').onclick = saveSettings;
 async function refresh() { commits = await getJSON('/commits'); byHash = Object.fromEntries(commits.map(c => [c.hash, c])); renderCommits(); if (selected) select(selected); }
 async function doAction(body) {
   const res = await postAction(body); $('status').textContent = res.ok ? res.message || 'done' : res.error || 'failed';
@@ -554,6 +573,8 @@ def main():
                                  token).replace('__MONACO_SRC__',
                                                 monaco_src).replace('__MONACO_PATH__',
                                                                     monaco_path).encode())
+            elif path == '/settings':
+                self.send_json(load_settings('gitwebui-k'))
             elif path == '/commits':
                 self.send_json(list_commits(repo, args.limit))
             elif path.startswith('/commit/'):
@@ -647,6 +668,15 @@ def main():
         def do_POST(self):
             if self.headers.get('X-Gitwebui-Token') != token:
                 self.send_text('forbidden', 403)
+                return
+            if self.path == '/settings':
+                try:
+                    save_settings('gitwebui-k',
+                                  json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                except (KeyError, ValueError, TypeError):
+                    self.send_text('bad request', 400)
+                    return
+                self.send_json({'ok': True})
                 return
             if self.path == '/exit':
                 self.send_text('ok')
