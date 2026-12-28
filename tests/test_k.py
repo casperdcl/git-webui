@@ -119,11 +119,11 @@ def test_endpoints(tmp_path):
         assert [f['path'] for f in detail['files']] == ['b.txt']
         diff = get(url, f"/diff/{by_subj['main commit']['hash']}")
         assert 'diff --git a/a.txt b/a.txt' in diff
-        assert get(url, f"/diff/{by_subj['main commit']['hash']}?ignore=w") == diff
+        assert get(url, f"/diff/{by_subj['main commit']['hash']}?ignore=1") == diff
         # context 0 drops the unchanged lines from the hunk (hunk header may still name one)
         assert '\n one\n' not in get(url, f"/diff/{by_subj['main commit']['hash']}?context=0")
         # word diff emits ANSI colour for changed words (converted to HTML client-side)
-        assert '\x1b[3' in get(url, f"/diff/{by_subj['main commit']['hash']}?word=word")
+        assert '\x1b[3' in get(url, f"/diff/{by_subj['main commit']['hash']}?word=1")
         assert get(
             url,
             f"/file/{by_subj['main commit']['hash']}/a.txt?side=parent") == 'one\ntwo\nthree\n'

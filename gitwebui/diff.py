@@ -31,7 +31,7 @@ main{display:flex;flex-direction:column;height:calc(100vh - 52px)}#diff{flex:1;m
 <label><input type=checkbox id=opt-wrap> Wrap</label><label><input type=checkbox id=opt-minimap> Minimap</label>
 <label><input type=checkbox id=opt-sticky> Sticky headers</label><label><input type=checkbox id=opt-fold checked> Folding</label>
 <label><input type=checkbox id=opt-brackets checked> Brackets</label>
-<label>Line numbers <select id=opt-lines><option value=on>On</option><option value=off>Off</option><option value=relative>Relative</option></select></label>
+<label><input type=checkbox id=opt-lines checked> Linenums</label>
 <label><input type=checkbox id=opt-resize checked> Resize panes</label><button id=save-settings>Save settings</button>
 </header>
 <main><div id=multi-bar hidden><select id=files></select><span id=file-status></span></div><div id=diff></div></main>
@@ -45,11 +45,11 @@ require(['vs/editor/editor.main'], async () => {
   const lang = await (await fetch('/lang')).text();
   const get = async p => await (await fetch(p)).text();
 const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false,
-    sticky: false, fold: true, brackets: true, lines: 'on', resize: true};
+    sticky: false, fold: true, brackets: true, lines: true, resize: true};
   const editorOpts = () => ({automaticLayout: true, wordWrap: opts.wrap ? 'on' : 'off',
     diffWordWrap: opts.wrap ? 'on' : 'inherit', minimap: {enabled: opts.minimap},
     stickyScroll: {enabled: opts.sticky}, folding: opts.fold,
-    bracketPairColorization: {enabled: opts.brackets}, lineNumbers: opts.lines,
+    bracketPairColorization: {enabled: opts.brackets}, lineNumbers: opts.lines ? 'on' : 'off',
     enableSplitViewResizing: opts.resize, quickSuggestions: {other: false, comments: false, strings: false},
     suggestions: {showStatusBar: false}});
   let diff, fileSel, show;

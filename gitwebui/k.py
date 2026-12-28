@@ -224,9 +224,9 @@ def _diff_opts(opts):
             flags.append(f'-U{ctx}')
     except (TypeError, ValueError):
         pass
-    if opts.get('ignore', [''])[0] in ('w', 'b'):
-        flags.append(f"-{opts['ignore'][0]}")
-    if opts.get('word', [''])[0] == 'word':
+    if opts.get('ignore', ['0'])[0] == '1':
+        flags.append('-w')
+    if opts.get('word', ['0'])[0] == '1':
         flags.append('--word-diff=color')
     try:
         inter = int(opts.get('inter', ['0'])[0])
@@ -325,8 +325,8 @@ input:disabled,select:disabled{opacity:.4}
 #status{margin-left:auto}</style>
 <header><b>git-webui-k</b><span id=repo></span>
 <label>Context <input type=number id=opt-context min=0 max=50 value=3></label>
-<label>Whitespace <select id=opt-ignore><option value="">Show all</option><option value=w>Ignore all (-w)</option><option value=b>Ignore amount (-b)</option></select></label>
-<label>Diff: <select id=opt-word><option value="">line</option><option value=word>word</option></select></label>
+<label><input type=checkbox id=opt-ignore> Ignore space</label>
+<label><input type=checkbox id=opt-word> Word-diff</label>
 <label>Inter-hunk <input type=number id=opt-inter min=0 max=100 value=0></label>
 <label><input type=checkbox id=opt-minimap> Minimap</label>
 <label><input type=checkbox id=opt-sticky> Sticky headers</label>
@@ -349,7 +349,7 @@ const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&
 const short = h => h.slice(0, 7);
 const PSEUDO_JS = {STAGED: 1, UNSTAGED: 1};
 let commits = [], byHash = {}, children = {}, branches = [], selected = null, detail = null, diffEditor = null, monacoReady = null;
-const opts = {context: 3, ignore: '', word: '', inter: 0,
+const opts = {context: 3, ignore: false, word: false, inter: 0,
   minimap: false, sticky: false};
 const saveSettings = async () => {
   const res = await fetch('/settings', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
@@ -474,7 +474,7 @@ async function showFullDiff() {
   if (!selected) return;
   setMode(false);
   $('monaco').hidden = true; $('imgs').hidden = true; $('diffwrap').hidden = false;
-  const q = new URLSearchParams({context: opts.context, ignore: opts.ignore, word: opts.word, inter: opts.inter});
+  const q = new URLSearchParams({context: opts.context, ignore: opts.ignore ? 1 : 0, word: opts.word ? 1 : 0, inter: opts.inter});
   renderDiff(await (await fetch(`/diff/${selected}?${q}`)).text());
 }
 async function openFile(i) {

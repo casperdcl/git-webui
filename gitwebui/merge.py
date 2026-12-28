@@ -36,7 +36,7 @@ main h2{margin:0;padding:4px 8px;font-size:12px;background:var(--pane,#eee)}@med
 <label><input type=checkbox id=opt-wrap> Wrap</label><label><input type=checkbox id=opt-minimap> Minimap</label>
 <label><input type=checkbox id=opt-sticky> Sticky headers</label><label><input type=checkbox id=opt-fold checked> Folding</label>
 <label><input type=checkbox id=opt-brackets checked> Brackets</label>
-<label>Line numbers <select id=opt-lines><option value=on>On</option><option value=off>Off</option><option value=relative>Relative</option></select></label>
+<label><input type=checkbox id=opt-lines checked> Linenums</label>
 <label><input type=checkbox id=opt-resize checked> Resize panes</label><button id=save-settings>Save settings</button>
 <span id=status></span></header>
 <main>
@@ -55,12 +55,12 @@ require(['vs/editor/editor.main'], async () => {
   const lang = await (await fetch('/lang')).text();
   const get = async p => await (await fetch(p)).text();
 const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false,
-    sticky: false, fold: true, brackets: true, lines: 'on', resize: true};
+    sticky: false, fold: true, brackets: true, lines: true, resize: true};
   const allEditors = [], diffEditors = [];
   const editorOpts = () => ({automaticLayout: true, wordWrap: opts.wrap ? 'on' : 'off',
     diffWordWrap: opts.wrap ? 'on' : 'inherit', minimap: {enabled: opts.minimap},
     stickyScroll: {enabled: opts.sticky}, folding: opts.fold,
-    bracketPairColorization: {enabled: opts.brackets}, lineNumbers: opts.lines,
+    bracketPairColorization: {enabled: opts.brackets}, lineNumbers: opts.lines ? 'on' : 'off',
     enableSplitViewResizing: opts.resize, quickSuggestions: {other: false, comments: false, strings: false},
     suggestions: {showStatusBar: false}});
   const saveSettings = async () => { await fetch('/settings', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
