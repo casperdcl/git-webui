@@ -360,6 +360,16 @@ def test_branches_and_tags(tmp_path):
         wk.tag_detail(repo, 'nope')
 
 
+def test_detached_head_label(tmp_path):
+    repo = make_repo(tmp_path)
+    git(repo, 'checkout', '-q', '--detach', 'HEAD~1')  # commit no branch points at
+    labels = wk._ref_labels(repo)
+    head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=repo, capture_output=True,
+                          text=True).stdout.strip()
+    assert any(r.get('head') for r in labels[head])  # badge survives detachment
+    assert not any(r.get('head') and r['kind'] == 'branch' for r in labels[head])
+
+
 def test_pseudo_order_and_parent(tmp_path):
     repo = make_repo(tmp_path)
     (repo / 'b.txt').write_text('staged\n', newline='')

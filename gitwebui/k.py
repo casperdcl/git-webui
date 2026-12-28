@@ -77,10 +77,11 @@ def _ref_labels(repo):
         for target in {obj, peeled} - {''}:
             labels.setdefault(target, []).append({'name': name, 'kind': kind})
     if head:
-        for lbl in labels.get(head, []):
-            if lbl['kind'] == 'branch':
-                lbl['head'] = True
-                break
+        if labels.get(head):
+            labels[head][0][
+                'head'] = True  # first ref (heads sort first); detached HEAD still badges its ref
+        else:  # detached HEAD at an unreferenced commit: synthetic HEAD-only label
+            labels[head] = [{'name': 'HEAD', 'kind': 'head', 'head': True}]
     return labels
 
 
@@ -538,10 +539,13 @@ function graphSVG(cs) {  // one SVG for all rows: edges connect continuously bet
   return s + '</svg>';
 }
 function refLabel(r, hash) {  // {name, kind, head?} from /commits
+  if (r.kind === 'head') return `<span class="ref ref-head" data-ref="HEAD" data-kind="head">HEAD</span>`;
   return (r.head ? `<span class="ref ref-head" data-ref="HEAD" data-kind="head">HEAD</span>` : '')
     + `<span class="ref ref-${r.kind}" data-ref="${esc(r.name)}" data-kind="${r.kind}"${r.head ? ' data-head=1' : ''}>${esc(r.name)}</span>`;
 }
+let headBranch = false;  // HEAD on a branch (not detached): gates 'Reset HEAD branch to here'
 function renderCommits() {
+  headBranch = commits.some(c => c.refs.some(r => r.head && r.kind === 'branch'));
   children = {}; for (const c of commits) for (const p of c.parents) (children[p] ||= []).push(c.hash);
   $('rows').innerHTML = graphSVG(commits) + commits.map(c => `<div class="row ${c.hash === selected ? 'sel' : ''}" data-hash="${c.hash}">
     ${c.refs.map(r => refLabel(r, c.hash)).join('')}<span class=subject>${esc(c.subject)}</span>
@@ -695,7 +699,7 @@ function openMenu(x, y, hash) {
   m.innerHTML = item('Diff this → selected', 0, !other) + item('Diff selected → this', 0, !other)
     + item('Make patch', 0) + item('Create tag', 0) + item('Copy commit reference', 0)
     + item('Create new branch', 0) + item('Cherry-pick this commit', 0)
-    + item('Reset HEAD branch to here', 0) + item('Revert this commit', 0);
+    + item('Reset HEAD branch to here', 0, !headBranch) + item('Revert this commit', 0);
   m.hidden = false; m.style.left = Math.min(x, innerWidth - 240) + 'px'; m.style.top = Math.min(y, innerHeight - 320) + 'px';
   const acts = ['Diff this → selected', 'Diff selected → this', 'Make patch', 'Create tag',
     'Copy commit reference', 'Create new branch', 'Cherry-pick this commit',
