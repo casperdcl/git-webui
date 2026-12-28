@@ -18,7 +18,7 @@ from tqdm import tqdm
 
 
 def settings_path(app):
-    return platformdirs.user_config_path('gitwebui', 'git') / f'{app}.opts'
+    return platformdirs.user_config_path('gitwebui', 'git') / f'{app}.json'
 
 
 def load_settings(app):
