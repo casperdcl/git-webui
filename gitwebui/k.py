@@ -178,9 +178,9 @@ def list_commits(repo, limit=200, q='', scope='all', ci=True):
                     'hash': parts[0], 'parents': parts[1].split() if parts[1] else [],
                     'author': parts[2], 'date': parts[3], 'subject': parts[4]})
         return _finalize(repo, commits, labels)[:limit]
-    if scope == 'path':  # no git regex on filenames: fetch --name-only once, filter in Python
+    if scope == 'path':  # no git regex on filenames: fetch --name-only once, filter in Python (-m: merges have no diff by default)
         commits, paths = [], []
-        for line in run_git(repo, 'log', '--all', '--topo-order', '--date=iso-strict',
+        for line in run_git(repo, 'log', '--all', '--topo-order', '-m', '--date=iso-strict',
                             '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s',
                             '--name-only').splitlines():
             if '\x1f' in line:

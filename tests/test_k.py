@@ -193,8 +193,9 @@ def test_search(tmp_path):
             for c in wk.list_commits(repo, q='^side', scope='message')] == ['side commit']
     assert len(wk.list_commits(repo, q='A U Thor', scope='author')) == 5  # all authors
     assert wk.list_commits(repo, q='nobody', scope='author') == []
-    assert [c['subject'] for c in wk.list_commits(repo, q='b\\.txt', scope='path')
-            ] == ['side commit']  # merges have no --name-only diff
+    assert {c['subject']
+            for c in wk.list_commits(repo, q='b\\.txt', scope='path')
+            } == {'side commit', 'merge side'}  # -m: merge diffs vs each parent
     assert [c['subject']
             for c in wk.list_commits(repo, q='TWO', scope='diff', ci=False)] == ['main commit']
     assert [c['subject'] for c in wk.list_commits(repo, q='two', scope='diff', ci=False)
