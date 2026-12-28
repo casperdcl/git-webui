@@ -43,11 +43,7 @@ def _lanes(commits):
         lanes[lane] = None  # free this lane, then reallocate parents into free slots
         parents = c['parents']
         if parents:
-            if parents[0] in lanes:
-                if lanes.index(parents[0]) != lane:
-                    lanes[lanes.index(parents[0])] = None  # merge takes over first-parent's lane
-                    lanes[lane] = parents[0]
-            else:
+            if parents[0] not in lanes:  # already pending in another lane: keep that lane
                 lanes[lane] = parents[0]  # first parent continues straight
             for p in parents[1:]:
                 if p not in lanes:

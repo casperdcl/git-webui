@@ -94,6 +94,16 @@ def test_lanes_merge(tmp_path):
     assert root['parents'] == [] and root['parent_lanes'] == []
 
 
+def test_lanes_shared_parent_not_stolen():
+    # Two children of P listed before P: second child must not steal lane 0
+    # (the first child's) for P, or P would appear under the second child's branch.
+    commits = [{'hash': h, 'parents': p} for h, p in [('a', ['p']), ('b', ['p']), ('p', [])]]
+    out, width = wk._lanes(commits)
+    assert [c['lane'] for c in out] == [0, 1, 0]
+    assert out[1]['parent_lanes'] == [0]
+    assert out[2]['lanes'] == ['p', None]
+
+
 def test_endpoints(tmp_path):
     repo = make_repo(tmp_path)
     with serve(repo) as (proc, url):
