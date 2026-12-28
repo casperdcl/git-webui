@@ -327,11 +327,17 @@ def _diff_opts(opts):
 
 def commit_files(repo, rev, parents):
     base, is_root = _diff_base(repo, rev, parents)
-    diff_args = ([
-        'diff-tree', '--root', '-r', '--no-commit-id', '--name-status', '--find-renames', rev]
-                 if is_root else ['diff', '--name-status', '--find-renames', base, rev])
-    numstat = (run_git(repo, 'diff-tree', '--root', '-r', '--numstat', rev)
-               if is_root else run_git(repo, 'diff', '--numstat', base, rev))
+    if is_root:
+        diff_args = [
+            'diff-tree', '--root', '-r', '--no-commit-id', '--name-status', '--find-renames', rev]
+        numstat = run_git(repo, 'diff-tree', '--root', '-r', '--numstat', rev)
+    elif len(parents) > 1:  # merge: diff vs each parent, not just the first
+        diff_args = [
+            'diff-tree', '-r', '-m', '--no-commit-id', '--name-status', '--find-renames', rev]
+        numstat = run_git(repo, 'diff-tree', '-r', '-m', '--numstat', rev)
+    else:
+        diff_args = ['diff', '--name-status', '--find-renames', base, rev]
+        numstat = run_git(repo, 'diff', '--numstat', base, rev)
     counts = {}
     for line in numstat.splitlines():
         fields = line.split('\t')
@@ -341,7 +347,7 @@ def commit_files(repo, rev, parents):
     files = []
     for line in run_git(repo, *diff_args).splitlines():
         fields = line.split('\t')
-        if not fields:
+        if len(fields) < 2:  # merge -m repeats the commit hash as a section header
             continue
         status, path = fields[0], fields[-1]
         if status.startswith('R') or status.startswith('C'):
@@ -362,6 +368,9 @@ def commit_diff(repo, rev, parents, opts=None):
     base, is_root = _diff_base(repo, rev, parents)
     if is_root:
         return run_git(repo, 'show', '--root', '--format=', '--find-renames', *flags, rev)
+    if len(parents
+           ) > 1:  # merge: diff vs each parent (diff-tree -m repeats the hash as a section header)
+        return run_git(repo, 'diff-tree', '-r', '-m', '-p', '--find-renames', *flags, rev)
     return run_git(repo, 'diff', '--find-renames', *flags, base, rev)
 
 

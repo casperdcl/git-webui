@@ -116,7 +116,9 @@ def test_endpoints(tmp_path):
         assert detail['author']['name'] == 'A U Thor'
         assert detail['committer']['name'] == 'C O Mitter'
         assert len(detail['parents']) == 2
-        assert [f['path'] for f in detail['files']] == ['b.txt']
+        assert {f['path'] for f in detail['files']} == {'b.txt', 'a.txt'}  # merge: vs each parent
+        assert 'a/a.txt' in get(url, f"/diff/{merge['hash']}") and 'b/b.txt' in get(
+            url, f"/diff/{merge['hash']}")
         diff = get(url, f"/diff/{by_subj['main commit']['hash']}")
         assert 'diff --git a/a.txt b/a.txt' in diff
         assert get(url, f"/diff/{by_subj['main commit']['hash']}?ignore=1") == diff
