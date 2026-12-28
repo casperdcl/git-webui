@@ -259,6 +259,20 @@ def test_save_file_unstaged(tmp_path):
                                    headers={'X-Gitwebui-Token': token}), timeout=5)
 
 
+def test_file_blob_traversal(tmp_path):
+    repo = make_repo(tmp_path)
+    assert wk.file_blob(repo, 'UNSTAGED', '../a.txt', side='commit') is None
+    assert wk.file_blob(repo, 'UNSTAGED', '../../etc/passwd', side='commit') is None
+    assert wk.file_blob(repo, 'UNSTAGED', '/etc/passwd', side='commit') is None
+    assert wk.file_blob(repo, commits_hash(repo), '../a.txt', side='commit') is None
+    assert wk.file_blob(repo, 'UNSTAGED', 'a.txt', side='commit') == (repo / 'a.txt').read_bytes()
+
+
+def commits_hash(repo):
+    return subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=repo, capture_output=True,
+                          text=True).stdout.strip()
+
+
 def test_worktree_elsewhere(tmp_path):
     # .git dir with core.worktree elsewhere (e.g. ~/gits/dotfiles): UNSTAGED reads/saves
     # must hit the worktree, not <git-dir>/<path>.

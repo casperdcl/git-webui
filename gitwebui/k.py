@@ -359,10 +359,17 @@ def range_diff(repo, a, b):
 
 def file_blob(repo, rev, path, side='commit', worktree=None):
     """Raw bytes at rev (side='commit') or first parent (side='parent'); None if absent."""
+    p = Path(path)
+    if p.is_absolute(
+    ) or '..' in p.parts:  # no escaping the repo/worktree via rev:path or worktree reads
+        return None
     if rev in PSEUDO:  # STAGED: parent=HEAD, commit=index; UNSTAGED: parent=index, commit=worktree
         if rev == 'UNSTAGED' and side == 'commit':
             try:
-                return ((worktree or repo) / path).read_bytes()
+                target = ((worktree or repo) / p).resolve()
+                if not target.is_relative_to((worktree or repo).resolve()):
+                    return None
+                return target.read_bytes()
             except OSError:
                 return None
         spec = f':{path}' if (rev == 'STAGED') == (side == 'commit') else f'HEAD:{path}'
