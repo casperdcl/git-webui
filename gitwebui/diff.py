@@ -2,6 +2,7 @@
 
 Usage:
   git-webui-diff LOCAL REMOTE   # $LOCAL/$REMOTE from difftool.<tool>.cmd
+  git-webui-diff DIR1 DIR2      # differing files, browsed via a selector
 """
 import json
 import os
@@ -22,18 +23,18 @@ from .util import (MONACO_VERSION, bind_server, ensure_monaco, guess_lang, load_
 HTML = '''<!doctype html><title>git-webui-diff</title><!-- # noqa: E501 -->
 <meta charset=utf-8>
 <style>[hidden]{display:none!important}:root{color-scheme:light dark}body{margin:0;font:14px system-ui;background:var(--bg,#fff);color:var(--fg,#111)}@media(prefers-color-scheme:dark){:root{--bg:#1e1e1e;--fg:#d4d4d4}}header{display:flex;gap:8px;padding:8px;align-items:center;flex-wrap:wrap}
-main{height:calc(100vh - 52px)}#diff{height:100%}</style>
+main{display:flex;flex-direction:column;height:calc(100vh - 52px)}#diff{flex:1;min-height:0}#multi-bar{display:flex;gap:8px;padding:4px 8px;align-items:center}</style>
 <header><b>git-webui-diff</b><span id=status></span>
-<button id=save>Save &amp; Exit</button><button id=exit>Exit without Saving</button>
+<button id=save-keep hidden>Save</button><button id=save>Save &amp; Exit</button><button id=exit>Exit without Saving</button>
 <label>View <select id=opt-view><option value=side>Side by side</option><option value=inline>Inline</option></select></label>
 <label><input type=checkbox id=opt-hide> Hide unchanged</label><label>Context <input type=number id=opt-context min=0 max=50 value=3></label>
 <label><input type=checkbox id=opt-wrap> Wrap</label><label><input type=checkbox id=opt-minimap> Minimap</label>
-<label><input type=checkbox id=opt-sticky> Sticky scroll</label><label><input type=checkbox id=opt-fold checked> Folding</label>
+<label><input type=checkbox id=opt-sticky> Sticky headers</label><label><input type=checkbox id=opt-fold checked> Folding</label>
 <label><input type=checkbox id=opt-brackets checked> Brackets</label>
 <label>Line numbers <select id=opt-lines><option value=on>On</option><option value=off>Off</option><option value=relative>Relative</option></select></label>
 <label><input type=checkbox id=opt-resize checked> Resize panes</label><button id=save-settings>Save settings</button>
 </header>
-<main><div id=diff></div></main>
+<main><div id=multi-bar hidden><select id=files></select><span id=file-status></span></div><div id=diff></div></main>
 <script src="__MONACO_SRC__"></script>
 <script>require.config({paths:{vs:'__MONACO_PATH__'}});
 const TOKEN = '__TOKEN__';
@@ -51,12 +52,29 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
     bracketPairColorization: {enabled: opts.brackets}, lineNumbers: opts.lines,
     enableSplitViewResizing: opts.resize, quickSuggestions: {other: false, comments: false, strings: false},
     suggestions: {showStatusBar: false}});
-  const diff = monaco.editor.createDiffEditor(document.getElementById('diff'),
+  let diff, fileSel, show;
+  if ('__MODE__' === 'dir') {
+    document.getElementById('multi-bar').hidden = false;
+    document.getElementById('save-keep').hidden = false;
+    fileSel = document.getElementById('files');
+    for (const f of JSON.parse(await (await fetch('/files')).text())) {
+      const o = document.createElement('option'); o.value = f.name;
+      o.textContent = f.name + ' (' + f.status + ')'; fileSel.appendChild(o); }
+    show = async () => {  // per-file language; missing side serves ''
+      const name = encodeURIComponent(fileSel.value);
+      const lang = await (await fetch('/lang/' + name)).text();
+      diff.setModel({original: monaco.editor.createModel(await get('/file/local/' + name), lang),
+                     modified: monaco.editor.createModel(await get('/file/remote/' + name), lang)});
+      document.getElementById('file-status').textContent = fileSel.value; };
+    fileSel.onchange = show;
+  }
+  diff = monaco.editor.createDiffEditor(document.getElementById('diff'),
     {originalEditable: true, modifiedEditable: true, ...editorOpts(),
      renderSideBySide: opts.view === 'side', useInlineViewWhenSpaceIsLimited: opts.view === 'inline',
      hideUnchangedRegions: {enabled: opts.hide, contextLineCount: opts.context,
        minimumLineCount: 10, revealLineCount: 10}});
-  await diff.setModel({original: monaco.editor.createModel(await get('/file/local'), lang),
+  if ('__MODE__' === 'dir') await show();
+  else await diff.setModel({original: monaco.editor.createModel(await get('/file/local'), lang),
                  modified: monaco.editor.createModel(await get('/file/remote'), lang)});
   const syncSubEditors = () => {  // DiffEditor forces folding/minimap off (sticky too with hideUnchanged)
     for (const sub of [diff.getOriginalEditor(), diff.getModifiedEditor()])
@@ -84,15 +102,17 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
   bind('opt-fold', 'fold'); bind('opt-brackets', 'brackets'); bind('opt-lines', 'lines');
   bind('opt-resize', 'resize');
     document.getElementById('save-settings').onclick = saveSettings;
-  document.getElementById('save').onclick = async e => {  // write both shown sides back
-    e.target.disabled = true;
-    const res = await fetch('/save', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
+  const doSave = async (exit) => {  // write both shown sides back; Save keeps the server up for more files
+    const res = await fetch(exit ? '/save' : '/save-keep', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
       'Content-Type': 'application/json'},
       body: JSON.stringify({local: diff.getOriginalEditor().getValue(),
-                            remote: diff.getModifiedEditor().getValue()})});
-    document.getElementById('status').textContent = res.ok ? 'Saved — closing…' : 'Save failed';
-    if (res.ok) setTimeout(() => window.close(), 300);
+                            remote: diff.getModifiedEditor().getValue(),
+                            ...('__MODE__' === 'dir' ? {file: fileSel.value} : {})})});
+    document.getElementById('status').textContent = res.ok ? (exit ? 'Saved — closing…' : 'Saved') : 'Save failed';
+    if (exit && res.ok) setTimeout(() => window.close(), 300);
   };
+  document.getElementById('save-keep').onclick = () => doSave(false);
+  document.getElementById('save').onclick = () => doSave(true);
   document.getElementById('exit').onclick = async () => {
     await fetch('/exit', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN}}); window.close(); };
   setInterval(() => fetch('/ping'), 2000); // server exits once the tab closes
@@ -103,14 +123,44 @@ def main():
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2
-    names = ('local', 'remote')
-    paths = dict(zip(names, map(Path, sys.argv[1:])))
-    try:
-        texts = {name: read(p) for name, p in paths.items()}
-    except ValueError as e:
-        print(f'git-webui-diff: {e}', file=sys.stderr)
-        return 2
-    lang = guess_lang(paths[names[1]], texts[names[1]])
+    args = list(map(Path, sys.argv[1:]))
+    if any(p.is_dir() for p in args):
+        if not all(p.is_dir() for p in args):
+            print(__doc__, file=sys.stderr)
+            return 2
+        mode, roots, paths, texts = 'dir', dict(zip(('local', 'remote'), args)), {}, {}
+        files = {}
+        for side, root in roots.items():
+            for p in root.rglob('*'):
+                if p.is_file():
+                    files.setdefault(p.relative_to(root).as_posix(), {})[side] = p
+        for rel in sorted(files):
+            try:
+                sides = {side: read(p) for side, p in files[rel].items()}
+            except ValueError:
+                del files[rel]  # binary / non-UTF-8
+                continue
+            if len(sides) == 1 or sides.get('local') != sides.get('remote'):
+                files[rel] = sides
+            else:
+                del files[rel]
+        if not files:
+            print('git-webui-diff: no differing files', file=sys.stderr)
+            return 2
+        anchor = roots[
+            'remote']  # /lang/<rel> gives per-file language; /lang falls back to first file
+        rel0 = next(iter(files))
+        lang = guess_lang(rel0, next(iter(files[rel0].values())))
+    else:
+        mode, files = 'single', None
+        names = ('local', 'remote')
+        paths = dict(zip(names, args))
+        try:
+            texts = {name: read(p) for name, p in paths.items()}
+        except ValueError as e:
+            print(f'git-webui-diff: {e}', file=sys.stderr)
+            return 2
+        anchor, lang = paths['remote'], guess_lang(paths['remote'], texts['remote'])
     last_ping = None  # idle-exit only after the page has pinged once
     token = secrets.token_urlsafe(16)
     vs_dir = ensure_monaco()
@@ -145,10 +195,21 @@ def main():
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.end_headers()
                 self.wfile.write(
-                    HTML.replace('__TOKEN__',
-                                 token).replace('__MONACO_SRC__',
-                                                monaco_src).replace('__MONACO_PATH__',
-                                                                    monaco_path).encode())
+                    HTML.replace('__MODE__', mode).replace('__TOKEN__', token).replace(
+                        '__MONACO_SRC__', monaco_src).replace('__MONACO_PATH__',
+                                                              monaco_path).encode())
+            elif mode == 'dir' and self.path == '/files':
+                self.send_text(
+                    json.dumps([{
+                        'name': rel, 'status': ('modified' if len(sides) == 2 else
+                                                'added' if 'remote' in sides else 'deleted')}
+                                for rel, sides in sorted(files.items())]))
+            elif mode == 'dir' and self.path.startswith('/file/'):
+                parts = self.path.split('/', 3)
+                if len(parts) == 4 and parts[2] in roots and (rel := unquote(parts[3])) in files:
+                    self.send_text(files[rel].get(parts[2], ''))
+                else:
+                    self.send_text('not found', 404)
             elif self.path.startswith('/file/') and self.path[6:] in texts:
                 self.send_text(texts[self.path[6:]])
             elif vs_dir and self.path.startswith('/vs/'):
@@ -163,6 +224,12 @@ def main():
                     self.send_text('not found', 404)
             elif self.path == '/lang':
                 self.send_text(lang)
+            elif mode == 'dir' and self.path.startswith('/lang/'):
+                rel = unquote(self.path[6:])
+                if rel in files:
+                    self.send_text(guess_lang(rel, next(iter(files[rel].values()))))
+                else:
+                    self.send_text('not found', 404)
             elif self.path == '/ping':
                 last_ping = time.time()
                 self.send_text('ok')
@@ -182,7 +249,7 @@ def main():
                     return
                 self.send_text('ok')
                 return
-            if self.path == '/save':
+            if self.path in ('/save', '/save-keep'):
                 try:
                     length = int(self.headers['Content-Length'])
                     if length < 0:
@@ -196,33 +263,51 @@ def main():
                     return
                 try:
                     payload = json.loads(body)
-                    if (not isinstance(payload, dict) or not payload or set(payload) - set(paths)
-                            or not all(isinstance(v, str) for v in payload.values())):
-                        raise ValueError
-                    values = {name: v.encode() for name, v in payload.items()}
+                    if mode == 'dir':
+                        if (not isinstance(payload, dict) or payload.get('file') not in files
+                                or set(payload) - {'file', 'local', 'remote'} or not all(
+                                    isinstance(v, str)
+                                    for k, v in payload.items() if k != 'file')):
+                            raise ValueError
+                        targets = {
+                            name: roots['remote' if name == 'remote' else 'local'] /
+                            payload['file']
+                            for name in ('local', 'remote')}
+                    else:
+                        if (not isinstance(payload, dict) or not payload
+                                or set(payload) - set(paths)
+                                or not all(isinstance(v, str) for v in payload.values())):
+                            raise ValueError
+                        targets = paths
+                    values = {name: v.encode() for name, v in payload.items() if name != 'file'}
                 except (ValueError, TypeError):
                     self.send_text('bad request', 400)
                     return
                 tmps = {}
                 try:  # stage all temp files first, then replace them one by one
-                    for name, target in paths.items():
+                    for name, target in targets.items():
                         if name not in values:
                             continue
+                        target.parent.mkdir(parents=True, exist_ok=True)
                         fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=target.name + '.',
                                                    suffix='.tmp')
                         with os.fdopen(fd, 'wb') as fh:
                             fh.write(values[name])
                         tmps[name] = tmp
                     for name, tmp in list(tmps.items()):
-                        os.replace(tmp, paths[name])
+                        os.replace(tmp, targets[name])
                         del tmps[name]
                 except OSError:
                     for tmp in tmps.values():
                         os.unlink(tmp)
                     self.send_text('save failed', 500)
                     return
+                if mode == 'dir':  # re-visiting a saved file must show the saved text
+                    for name in values:
+                        files[payload['file']][name] = payload[name]
                 self.send_text('ok')
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                if self.path == '/save':  # /save-keep stays up for further files
+                    threading.Thread(target=self.server.shutdown, daemon=True).start()
             elif self.path == '/exit':
                 self.send_text('ok')
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -231,7 +316,7 @@ def main():
 
     server = bind_server(Handler)
     url = f'http://127.0.0.1:{server.server_address[1]}/'
-    print(f'git-webui-diff: {paths[names[1]]} — diff at {url}', flush=True)
+    print(f'git-webui-diff: {anchor} — diff at {url}', flush=True)
     opener = next((w for n in ('termux-open', 'xdg-open', 'open') if (w := shutil.which(n))), None)
     if opener and not os.environ.get('GITWEBUI_NO_BROWSER'):
         subprocess.Popen([opener, url], stdout=subprocess.DEVNULL,

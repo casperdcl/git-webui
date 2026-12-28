@@ -5,6 +5,9 @@ build-backend = 'setuptools.build_meta'
 [tool.setuptools.packages.find]
 include = ['gitwebui', 'gitwebui.*']
 
+[project.urls]
+repository = 'https://github.com/casperdcl/git-webui'
+
 [project]
 name = 'git-webui'
 dynamic = ['version']

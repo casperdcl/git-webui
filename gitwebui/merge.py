@@ -1,8 +1,7 @@
-"""Browser-based git mergetool/difftool.
+"""Browser-based git mergetool.
 
 Usage:
   git-webui-merge LOCAL BASE REMOTE MERGED  # git mergetool
-  git-webui-merge LEFT RIGHT                # git difftool
 """
 import difflib
 import json
@@ -21,7 +20,6 @@ from urllib.parse import unquote
 from .util import (MONACO_VERSION, bind_server, ensure_monaco, guess_lang, load_settings, read,
                    save_settings)
 
-# __MODE__: replaced with 'merge' or 'diff' by server
 HTML = '''<!doctype html><title>git-webui-merge</title><!-- # noqa: E501 -->
 <meta charset=utf-8>
 <style>[hidden]{display:none!important}:root{color-scheme:light dark}body{margin:0;font:14px system-ui;background:var(--bg,#fff);color:var(--fg,#111)}@media(prefers-color-scheme:dark){:root{--bg:#1e1e1e;--fg:#d4d4d4}}header{display:flex;gap:8px;padding:8px;align-items:center}
@@ -35,13 +33,12 @@ main h2{margin:0;padding:4px 8px;font-size:12px;background:var(--pane,#eee)}@med
 <label>View <select id=opt-view><option value=side>Side by side</option><option value=inline>Inline</option></select></label>
 <label><input type=checkbox id=opt-hide> Hide unchanged</label><label>Context <input type=number id=opt-context min=0 max=50 value=3></label>
 <label><input type=checkbox id=opt-wrap> Wrap</label><label><input type=checkbox id=opt-minimap> Minimap</label>
-<label><input type=checkbox id=opt-sticky> Sticky scroll</label><label><input type=checkbox id=opt-fold checked> Folding</label>
+<label><input type=checkbox id=opt-sticky> Sticky headers</label><label><input type=checkbox id=opt-fold checked> Folding</label>
 <label><input type=checkbox id=opt-brackets checked> Brackets</label>
 <label>Line numbers <select id=opt-lines><option value=on>On</option><option value=off>Off</option><option value=relative>Relative</option></select></label>
 <label><input type=checkbox id=opt-resize checked> Resize panes</label><button id=save-settings>Save settings</button>
 <span id=status></span></header>
 <main>
-<div id=diff-pane hidden><div id=multi-bar hidden><select id=files></select><span id=file-status></span></div><div class=ed id=diff></div></div>
 <div class=row id=merge-panes>
 <div><h2>BASE ↔ LOCAL</h2><div class=ed id=local-diff></div></div>
 <div><h2>BASE ↔ REMOTE</h2><div class=ed id=remote-diff></div></div>
@@ -102,77 +99,48 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
   bind('opt-fold', 'fold'); bind('opt-brackets', 'brackets'); bind('opt-lines', 'lines');
   bind('opt-resize', 'resize');
     document.getElementById('save-settings').onclick = saveSettings;
-  if ('__MODE__' === 'multi') {
-    document.getElementById('merge-controls').hidden = true;
-    document.getElementById('result-pane').hidden = true;
-    document.getElementById('save').hidden = true;
-    document.getElementById('diff-pane').hidden = false;
-    document.getElementById('multi-bar').hidden = false;
-    const files = JSON.parse(await (await fetch('/files')).text());
-    const sel = document.getElementById('files');
-    for (const f of files) { const o = document.createElement('option'); o.value = f.name; o.textContent = f.name + ' (' + f.status + ')'; sel.appendChild(o); }
-    const diff = mkDiff('diff', '', '', false);
-    const show = async () => { const name = encodeURIComponent(sel.value);
-      diff.setModel({original: monaco.editor.createModel(await get('/file/left/' + name), lang),
-                     modified: monaco.editor.createModel(await get('/file/right/' + name), lang)});
-      document.getElementById('file-status').textContent = sel.value; };
-    sel.onchange = show; show();
-  } else if ('__MODE__' === 'diff') {
-    document.getElementById('merge-controls').hidden = true;
-    document.getElementById('merge-panes').hidden = true;
-    document.getElementById('result-pane').hidden = true;
-    document.getElementById('diff-pane').hidden = false;
-    const diff = mkDiff('diff', await get('/file/left'), await get('/file/right'), true);
-    document.getElementById('save').onclick = async e => {  // write edited right side back to $REMOTE
-      e.target.disabled = true;
-      const res = await fetch('/save', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN}, body: diff.getModifiedEditor().getValue()});
-      document.getElementById('status').textContent = res.ok ? 'Saved — closing…' : 'Save failed';
-      if (res.ok) setTimeout(() => window.close(), 300);
-    };
-  } else {
-    const [b, l, r, m] = await Promise.all([get('/file/base'), get('/file/local'), get('/file/remote'), get('/file/merged')]);
-    const localDiff = mkDiff('local-diff', b, l), remoteDiff = mkDiff('remote-diff', b, r);
-    const result = monaco.editor.create(document.getElementById('result'),
-      {value: m, language: lang, ...editorOpts()});
-    allEditors.push(result);
-    const takeHunk = async (diffEditor, side) => {  // splice the current change's side into RESULT
-      const changes = await diffEditor.getLineChanges();
-      if (!changes?.length) { document.getElementById('status').textContent = 'No changes to take'; return; }
-      const pos = diffEditor.getOriginalEditor().getPosition()?.lineNumber ?? 1;
-      const change = changes.find(c => pos >= c.originalRange.startLineNumber
-        && pos <= Math.max(c.originalRange.endLineNumber, c.originalRange.startLineNumber)) || changes[0];
-      const NL = String.fromCharCode(10);
-      const baseLines = b.split(NL).slice(change.originalRange.startLineNumber - 1, change.originalRange.endLineNumber);
-      const sideLines = (side === 'local' ? l : r).split(NL).slice(change.modifiedRange.startLineNumber - 1, change.modifiedRange.endLineNumber);
-      const text = result.getValue(), needle = baseLines.join(NL);
-      if (!needle) {  // pure insertion: insert before the base line the range points at
-        const lines = text.split(NL); lines.splice(change.originalRange.startLineNumber - 1, 0, ...sideLines);
-        result.setValue(lines.join(NL)); return; }
-      const atts = []; for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) atts.push(at);
-      if (!atts.length) { document.getElementById('status').textContent = 'Hunk not found in RESULT (already edited?)'; return; }
-      const target = change.originalRange.startLineNumber - 1;  // nearest occurrence to the change's base line
-      const lineOf = at => text.slice(0, at).split(NL).length - 1;
-      const at = atts.sort((x, y) => Math.abs(lineOf(x) - target) - Math.abs(lineOf(y) - target) || x - y)[0];
-      result.setValue(text.slice(0, at) + sideLines.join(NL) + text.slice(at + needle.length));
-    };
-    document.getElementById('take-local').onclick = () => takeHunk(localDiff, 'local');
-    document.getElementById('take-remote').onclick = () => takeHunk(remoteDiff, 'remote');
-    // Sync the two BASE panes with each other (each DiffEditor already syncs its own pair).
-    let syncing = false;
-    const sync = (from, to) => { if (syncing) return; syncing = true;
-      to.getOriginalEditor().setScrollTop(from.getOriginalEditor().getScrollTop()); syncing = false; };
-    localDiff.getOriginalEditor().onDidScrollChange(() => sync(localDiff, remoteDiff));
-    remoteDiff.getOriginalEditor().onDidScrollChange(() => sync(remoteDiff, localDiff));
-    document.getElementById('local').onclick = () => result.setValue(l);
-    document.getElementById('remote').onclick = () => result.setValue(r);
-    document.getElementById('save').onclick = async e => {
-      e.target.disabled = true;
-      const res = await fetch('/save', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN}, body: result.getValue()});
-      document.getElementById('status').textContent = res.ok ? 'Saved — closing…'
-        : res.status === 409 ? 'Conflict markers remain — fix and save again' : 'Save failed';
-      if (res.ok) setTimeout(() => window.close(), 300); else e.target.disabled = false;
-    };
-  }
+  const [b, l, r, m] = await Promise.all([get('/file/base'), get('/file/local'), get('/file/remote'), get('/file/merged')]);
+  const localDiff = mkDiff('local-diff', b, l), remoteDiff = mkDiff('remote-diff', b, r);
+  const result = monaco.editor.create(document.getElementById('result'),
+    {value: m, language: lang, ...editorOpts()});
+  allEditors.push(result);
+  const takeHunk = async (diffEditor, side) => {  // splice the current change's side into RESULT
+    const changes = await diffEditor.getLineChanges();
+    if (!changes?.length) { document.getElementById('status').textContent = 'No changes to take'; return; }
+    const pos = diffEditor.getOriginalEditor().getPosition()?.lineNumber ?? 1;
+    const change = changes.find(c => pos >= c.originalRange.startLineNumber
+      && pos <= Math.max(c.originalRange.endLineNumber, c.originalRange.startLineNumber)) || changes[0];
+    const NL = String.fromCharCode(10);
+    const baseLines = b.split(NL).slice(change.originalRange.startLineNumber - 1, change.originalRange.endLineNumber);
+    const sideLines = (side === 'local' ? l : r).split(NL).slice(change.modifiedRange.startLineNumber - 1, change.modifiedRange.endLineNumber);
+    const text = result.getValue(), needle = baseLines.join(NL);
+    if (!needle) {  // pure insertion: insert before the base line the range points at
+      const lines = text.split(NL); lines.splice(change.originalRange.startLineNumber - 1, 0, ...sideLines);
+      result.setValue(lines.join(NL)); return; }
+    const atts = []; for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) atts.push(at);
+    if (!atts.length) { document.getElementById('status').textContent = 'Hunk not found in RESULT (already edited?)'; return; }
+    const target = change.originalRange.startLineNumber - 1;  // nearest occurrence to the change's base line
+    const lineOf = at => text.slice(0, at).split(NL).length - 1;
+    const at = atts.sort((x, y) => Math.abs(lineOf(x) - target) - Math.abs(lineOf(y) - target) || x - y)[0];
+    result.setValue(text.slice(0, at) + sideLines.join(NL) + text.slice(at + needle.length));
+  };
+  document.getElementById('take-local').onclick = () => takeHunk(localDiff, 'local');
+  document.getElementById('take-remote').onclick = () => takeHunk(remoteDiff, 'remote');
+  // Sync the two BASE panes with each other (each DiffEditor already syncs its own pair).
+  let syncing = false;
+  const sync = (from, to) => { if (syncing) return; syncing = true;
+    to.getOriginalEditor().setScrollTop(from.getOriginalEditor().getScrollTop()); syncing = false; };
+  localDiff.getOriginalEditor().onDidScrollChange(() => sync(localDiff, remoteDiff));
+  remoteDiff.getOriginalEditor().onDidScrollChange(() => sync(remoteDiff, localDiff));
+  document.getElementById('local').onclick = () => result.setValue(l);
+  document.getElementById('remote').onclick = () => result.setValue(r);
+  document.getElementById('save').onclick = async e => {
+    e.target.disabled = true;
+    const res = await fetch('/save', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN}, body: result.getValue()});
+    document.getElementById('status').textContent = res.ok ? 'Saved — closing…'
+      : res.status === 409 ? 'Conflict markers remain — fix and save again' : 'Save failed';
+    if (res.ok) setTimeout(() => window.close(), 300); else e.target.disabled = false;
+  };
   document.getElementById('exit').onclick = async () => {
     await fetch('/exit', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN}}); window.close(); };
   setInterval(() => fetch('/ping'), 2000); // server exits once the tab closes
@@ -212,54 +180,18 @@ def auto_merge(base, local, remote):
 
 
 def main():
-    argv = sys.argv
-    if len(argv) == 3 and Path(argv[1]).is_dir() and Path(argv[2]).is_dir():
-        mode = 'multi'
-        left, right = map(Path, argv[1:])
-        paths = {'left': left, 'right': right}
-    elif len(argv) == 3:
-        mode = 'diff'
-        left, right = map(Path, argv[1:])
-        paths = {'left': left, 'right': right}
-    elif len(argv) == 5:
-        mode = 'merge'
-        local, base, remote, merged = map(Path, argv[1:])
-        paths = {'local': local, 'base': base, 'remote': remote, 'merged': merged}
-    else:
+    if len(sys.argv) != 5:
         print(__doc__, file=sys.stderr)
         return 2
-    if mode == 'multi':
-        texts = {}
-        for side, root in (('left', left), ('right', right)):
-            for p in root.rglob('*'):
-                if p.is_file():
-                    texts.setdefault(p.relative_to(root).as_posix(), {})[side] = p
-        for rel in sorted(texts):
-            try:
-                sides = {side: read(p) for side, p in texts[rel].items()}
-            except ValueError:
-                del texts[rel]  # binary / non-UTF-8
-                continue
-            if len(sides) == 1 or sides.get('left') != sides.get('right'):
-                texts[rel] = sides
-            else:
-                del texts[rel]
-        if not texts:
-            print('git-webui-merge: no differing files', file=sys.stderr)
-            return 2
-        rel0 = next(iter(texts))
-        lang = guess_lang(rel0, next(iter(texts[rel0].values())))
-        anchor = right
-    else:
-        try:
-            texts = {name: read(p) for name, p in paths.items()}
-        except ValueError as e:
-            print(f'git-webui-merge: {e}', file=sys.stderr)
-            return 2
-        if mode == 'merge':
-            texts['merged'] = auto_merge(texts['base'], texts['local'], texts['remote'])
-        anchor = paths.get('merged') or paths['right']  # language from the output/newer file
-        lang = guess_lang(anchor, texts['merged' if mode == 'merge' else 'right'])
+    paths = dict(zip(('local', 'base', 'remote', 'merged'), map(Path, sys.argv[1:])))
+    try:
+        texts = {name: read(p) for name, p in paths.items()}
+    except ValueError as e:
+        print(f'git-webui-merge: {e}', file=sys.stderr)
+        return 2
+    texts['merged'] = auto_merge(texts['base'], texts['local'], texts['remote'])
+    lang = guess_lang(paths['merged'], texts['merged'])
+    anchor = paths['merged']
     last_ping = None  # idle-exit only after the page has pinged once
     saved = False
     token = secrets.token_urlsafe(16)
@@ -294,18 +226,11 @@ def main():
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.end_headers()
-                html = (HTML.replace('__MODE__', mode).replace('__TOKEN__', token).replace(
-                    '__MONACO_SRC__', monaco_src).replace('__MONACO_PATH__', monaco_path))
-                self.wfile.write(html.encode())
-            elif mode == 'multi' and self.path == '/files':
-                self.send_text(
-                    json.dumps([{
-                        'name': rel, 'status': ('modified' if len(sides) == 2 else
-                                                'added' if 'right' in sides else 'deleted')}
-                                for rel, sides in sorted(texts.items())]))
-            elif mode == 'multi' and self.path.startswith(('/file/left/', '/file/right/')):
-                _, _, side, rel = self.path.split('/', 3)
-                self.send_text(texts.get(unquote(rel), {}).get(side, ''))
+                self.wfile.write(
+                    HTML.replace('__TOKEN__',
+                                 token).replace('__MONACO_SRC__',
+                                                monaco_src).replace('__MONACO_PATH__',
+                                                                    monaco_path).encode())
             elif self.path.startswith('/file/') and self.path[6:] in texts:
                 self.send_text(texts[self.path[6:]])
             elif vs_dir and self.path.startswith('/vs/'):
@@ -352,10 +277,10 @@ def main():
                 if len(body) != length:
                     self.send_text('bad request', 400)
                     return
-                if mode == 'merge' and has_markers(body.decode('utf-8', errors='replace')):
+                if has_markers(body.decode('utf-8', errors='replace')):
                     self.send_text('conflict markers remain', 409)  # keep server up for a fix
                     return
-                target = paths.get('merged') or paths['right']
+                target = paths['merged']
                 tmp = None
                 try:  # atomic: never leave a half-written merged file
                     fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=target.name + '.',
@@ -380,7 +305,7 @@ def main():
 
     server = bind_server(Handler)
     url = f'http://127.0.0.1:{server.server_address[1]}/'
-    print(f'git-webui-merge: {anchor} — {mode} at {url}', flush=True)
+    print(f'git-webui-merge: {anchor} — merge at {url}', flush=True)
     opener = next((w for n in ('termux-open', 'xdg-open', 'open') if (w := shutil.which(n))), None)
     if opener and not os.environ.get('GITWEBUI_NO_BROWSER'):
         subprocess.Popen([opener, url], stdout=subprocess.DEVNULL,

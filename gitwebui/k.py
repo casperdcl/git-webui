@@ -277,7 +277,7 @@ input:disabled,select:disabled{opacity:.4}
 <label>Inter-hunk <input type=number id=opt-inter min=0 max=100 value=0></label>
 <label><input type=checkbox id=opt-hide> Hide unchanged</label>
 <label><input type=checkbox id=opt-wrap> Wrap</label><label><input type=checkbox id=opt-minimap> Minimap</label>
-<label><input type=checkbox id=opt-sticky> Sticky scroll</label><label><input type=checkbox id=opt-fold checked> Folding</label>
+<label><input type=checkbox id=opt-sticky> Sticky headers</label><label><input type=checkbox id=opt-fold checked> Folding</label>
 <label><input type=checkbox id=opt-brackets checked> Brackets</label>
 <label>Line numbers <select id=opt-lines><option value=on>On</option><option value=off>Off</option><option value=relative>Relative</option></select></label>
 <label><input type=checkbox id=opt-resize checked> Resize panes</label><button id=save-settings>Save settings</button>

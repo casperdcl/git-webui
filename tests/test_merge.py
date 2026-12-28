@@ -92,6 +92,8 @@ def test_read_missing_and_binary(tmp_path):
 def test_usage():
     assert subprocess.run([sys.executable, '-m', 'gitwebui.merge'],
                           capture_output=True).returncode == 2
+    assert subprocess.run([sys.executable, '-m', 'gitwebui.merge', 'a', 'b'],
+                          capture_output=True).returncode == 2
 
 
 @pytest.mark.parametrize(
@@ -139,31 +141,9 @@ def test_merge_save_with_markers_409(tmp_path):
     assert paths['merged'].read_text() == 'resolved\n'
 
 
-def test_multi_dir(tmp_path):
-    left, right = tmp_path / 'left', tmp_path / 'right'
-    (left / 'sub').mkdir(parents=True)
-    (right / 'sub').mkdir(parents=True)
-    (left / 'changed.txt').write_text('old\n', newline='')
-    (right / 'changed.txt').write_text('new\n', newline='')
-    (left / 'same.txt').write_text('same\n', newline='')
-    (right / 'same.txt').write_text('same\n', newline='')
-    (right / 'added.txt').write_text('added\n', newline='')
-    (left / 'sub' / 'gone.txt').write_text('gone\n', newline='')
-    with serve(left, right) as (proc, url):
-        assert json.loads(get(url, '/files')) == [{'name': 'added.txt', 'status': 'added'},
-                                                  {'name': 'changed.txt', 'status': 'modified'},
-                                                  {'name': 'sub/gone.txt', 'status': 'deleted'}]
-        assert get(url, '/file/left/changed.txt') == 'old\n'
-        assert get(url, '/file/right/changed.txt') == 'new\n'
-        assert get(url, '/file/right/added.txt') == 'added\n'
-        assert post(url, '/exit', token='auto') == 'ok'
-
-
-@pytest.mark.skipif(wm.ensure_monaco() is None,
-                    reason='Monaco download unavailable (CDN fallback)')
 def test_monaco_served_from_cache(tmp_path):
-    paths = make_files(tmp_path, old='old\n', new='new\n')
-    with serve(paths['old'], paths['new']) as (proc, url):
+    paths = make_files(tmp_path, local='old\n', base='old\n', remote='new\n', merged='')
+    with serve(paths['local'], paths['base'], paths['remote'], paths['merged']) as (proc, url):
         assert 'src="/vs/loader.js"' in get(url, '/')
         loader = get(url, '/vs/loader.js')
         assert len(loader) > 1000 and 'AMDLoader' in loader
@@ -177,8 +157,8 @@ def test_monaco_served_from_cache(tmp_path):
 @pytest.mark.skipif(not shutil.which('node'), reason='node not available')
 def test_inline_js_parses(tmp_path):
     # regression: a literal newline inside a JS string once broke the whole script
-    paths = make_files(tmp_path, old='old\n', new='new\n')
-    with serve(paths['old'], paths['new']) as (proc, url):
+    paths = make_files(tmp_path, local='old\n', base='old\n', remote='new\n', merged='')
+    with serve(paths['local'], paths['base'], paths['remote'], paths['merged']) as (proc, url):
         html = get(url, '/')
         script = re.findall(r'<script>(.*?)</script>', html, re.S)[-1]
         js = tmp_path / 'page.js'
@@ -186,26 +166,6 @@ def test_inline_js_parses(tmp_path):
         assert subprocess.run(['node', '--check', str(js)], capture_output=True).returncode == 0
         assert 'syncSubEditors' in html  # minimap/folding must reach sub-editors
         assert post(url, '/exit', token='auto') == 'ok'
-
-
-def test_diff_mode(tmp_path):
-    paths = make_files(tmp_path, old='old\n', new='new\n')
-    with serve(paths['old'], paths['new']) as (proc, url):
-        assert get(url, '/file/left') == 'old\n'
-        assert get(url, '/file/right') == 'new\n'
-        assert 'Save &amp; Exit' in get(url, '/')
-        assert post(url, '/exit', token='auto') == 'ok'
-    assert proc.wait(timeout=10) == 1  # exit without saving is not a resolution
-    assert paths['old'].read_text() == 'old\n'
-
-
-def test_diff_save(tmp_path):
-    paths = make_files(tmp_path, old='old\n', new='new\n')
-    with serve(paths['old'], paths['new']) as (proc, url):
-        assert post(url, '/save', b'edited\n', token='auto') == 'ok'
-    assert proc.wait(timeout=10) == 0
-    assert paths['new'].read_text() == 'edited\n'
-    assert paths['old'].read_text() == 'old\n'
 
 
 def test_merge_save(tmp_path):
@@ -225,27 +185,3 @@ def test_merge_exit_without_saving(tmp_path):
         assert post(url, '/exit', token='auto') == 'ok'
     assert proc.wait(timeout=10) == 1
     assert paths['merged'].read_text() == 'conflict\n'
-
-
-def test_save_bad_requests(tmp_path):
-    paths = make_files(tmp_path, old='old\n', new='new\n')
-    with serve(paths['old'], paths['new']) as (proc, url):
-        token = re.search(r"const TOKEN = '([^']+)'", get(url, '/')).group(1)
-        auth = f'X-Gitwebui-Token: {token}\r\n'.encode()
-
-        def req(extra, auth=auth):
-            return b'POST /save HTTP/1.1\r\nHost: x\r\n' + auth + extra
-
-        assert '400' in raw_post(url, req(b'Connection: close\r\n\r\nhi'))
-        assert '400' in raw_post(url, req(b'Content-Length: abc\r\nConnection: close\r\n\r\n'))
-        bad = b'X-Gitwebui-Token: bad\r\n'
-        assert '403' in raw_post(url, req(b'Content-Length: 2\r\nConnection: close\r\n\r\nhi',
-                                          bad))
-        assert paths['new'].read_text() == 'new\n'  # server still up, file untouched
-        assert post(url, '/exit', token='auto') == 'ok'
-
-
-def test_no_ping_times_out(tmp_path):
-    paths = make_files(tmp_path, old='old\n', new='new\n')
-    with serve(paths['old'], paths['new']) as (proc, url):
-        assert proc.wait(timeout=20) == 1  # no page ever pinged
