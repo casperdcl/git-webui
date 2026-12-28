@@ -248,9 +248,12 @@ def test_monaco_options(tmp_path):
     repo = make_repo(tmp_path)
     with serve(repo) as (proc, url):
         page = get(url, '/')
-        for opt in ('opt-hide', 'opt-wrap', 'opt-minimap', 'opt-sticky', 'opt-fold',
-                    'opt-brackets', 'opt-lines', 'opt-resize'):
+        for opt in ('opt-context', 'opt-ignore', 'opt-word', 'opt-inter', 'opt-minimap',
+                    'opt-sticky'):
             assert f'id={opt}' in page
+        for opt in ('opt-hide', 'opt-wrap', 'opt-fold', 'opt-brackets', 'opt-lines', 'opt-resize'):
+            assert f'id={opt}' not in page  # hardcoded on, not in UI/settings
+        assert "wordWrap: 'on'" in page and "folding: true" in page and "lineNumbers: 'on'" in page
         assert 'id=save-settings' in page  # one-off save, per-app key
         assert 'persist' not in page
         assert 'id=opt-view' not in page  # inline-only

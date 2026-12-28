@@ -271,17 +271,14 @@ input:disabled,select:disabled{opacity:.4}
 <label>Whitespace <select id=opt-ignore><option value="">Show all</option><option value=w>Ignore all (-w)</option><option value=b>Ignore amount (-b)</option></select></label>
 <label>Diff: <select id=opt-word><option value="">line</option><option value=word>word</option></select></label>
 <label>Inter-hunk <input type=number id=opt-inter min=0 max=100 value=0></label>
-<label><input type=checkbox id=opt-hide> Hide unchanged</label>
-<label><input type=checkbox id=opt-wrap> Wrap</label><label><input type=checkbox id=opt-minimap> Minimap</label>
-<label><input type=checkbox id=opt-sticky> Sticky headers</label><label><input type=checkbox id=opt-fold checked> Folding</label>
-<label><input type=checkbox id=opt-brackets checked> Brackets</label>
-<label>Line numbers <select id=opt-lines><option value=on>On</option><option value=off>Off</option><option value=relative>Relative</option></select></label>
-<label><input type=checkbox id=opt-resize checked> Resize panes</label><button id=save-settings>Save settings</button>
+<label><input type=checkbox id=opt-minimap> Minimap</label>
+<label><input type=checkbox id=opt-sticky> Sticky headers</label>
+<button id=save-settings>Save settings</button>
 <span id=status></span></header>
 <main>
 <div id=commits><div id=rows></div></div>
 <div class=bottom>
-<div id=left><div id=chead></div><div id=diffwrap><pre id=diff></pre></div>
+<div id=left><div id=chead></div><div id=diffwrap class=wrap><pre id=diff></pre></div>
 <div id=monaco hidden></div>
 <div id=imgs hidden></div></div>
 <div id=right><ul id=files></ul></div>
@@ -295,28 +292,27 @@ const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&
 const short = h => h.slice(0, 7);
 const PSEUDO_JS = {STAGED: 1, UNSTAGED: 1};
 let commits = [], byHash = {}, children = {}, selected = null, detail = null, diffEditor = null, monacoReady = null;
-const opts = {hide: false, context: 3, ignore: '', word: '', inter: 0,
-  wrap: false, minimap: false, sticky: false, fold: true, brackets: true, lines: 'on',
-  resize: true};
+const opts = {context: 3, ignore: '', word: '', inter: 0,
+  minimap: false, sticky: false};
 const saveSettings = async () => {
   const res = await fetch('/settings', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
     'Content-Type': 'application/json'}, body: JSON.stringify(opts)});
   $('status').textContent = res.ok ? 'Settings saved' : 'Failed to save settings'; };
-const editorOpts = () => ({automaticLayout: true, wordWrap: opts.wrap ? 'on' : 'off',
-  diffWordWrap: opts.wrap ? 'on' : 'inherit', minimap: {enabled: opts.minimap},
-  stickyScroll: {enabled: opts.sticky}, folding: opts.fold,
-  bracketPairColorization: {enabled: opts.brackets}, lineNumbers: opts.lines,
-  enableSplitViewResizing: opts.resize, quickSuggestions: {other: false, comments: false, strings: false},
+const editorOpts = () => ({automaticLayout: true, wordWrap: 'on',
+  diffWordWrap: 'on', minimap: {enabled: opts.minimap},
+  stickyScroll: {enabled: opts.sticky}, folding: true,
+  bracketPairColorization: {enabled: true}, lineNumbers: 'on',
+  quickSuggestions: {other: false, comments: false, strings: false},
   suggestions: {showStatusBar: false}});
 const syncSubEditors = () => {  // DiffEditor forces folding/minimap off (sticky too with hideUnchanged)
   for (const sub of [diffEditor.getOriginalEditor(), diffEditor.getModifiedEditor()])
-    sub.updateOptions({minimap: {enabled: opts.minimap}, folding: opts.fold,
-      bracketPairColorization: {enabled: opts.brackets},
-      stickyScroll: {enabled: opts.sticky && !opts.hide}}); };
+    sub.updateOptions({minimap: {enabled: opts.minimap}, folding: true,
+      bracketPairColorization: {enabled: true},
+      stickyScroll: {enabled: false}}); };  // hideUnchangedRegions is always on, so sub-editors keep sticky off
 const applyOptions = () => { if (!diffEditor) return;
   diffEditor.updateOptions({...editorOpts(), renderSideBySide: false,
     useInlineViewWhenSpaceIsLimited: true,
-    hideUnchangedRegions: {enabled: opts.hide, contextLineCount: opts.context,
+    hideUnchangedRegions: {enabled: true, contextLineCount: opts.context,
       minimumLineCount: 10, revealLineCount: 10}}); syncSubEditors(); };
 const getJSON = async p => await (await fetch(p)).json();
 const postAction = async body => {
@@ -409,8 +405,7 @@ async function select(hash, keepDiffOpts = true) {
   showFullDiff();
 }
 function setMode(monaco) {  // grey out options that only apply to the other pane
-  for (const id of ['opt-hide', 'opt-wrap', 'opt-minimap', 'opt-sticky', 'opt-fold',
-    'opt-brackets', 'opt-lines', 'opt-resize']) $(id).disabled = !monaco;
+  for (const id of ['opt-minimap', 'opt-sticky']) $(id).disabled = !monaco;
   for (const id of ['opt-ignore', 'opt-word', 'opt-inter']) $(id).disabled = monaco; }
 async function showFullDiff() {
   if (!selected) return;
@@ -447,7 +442,7 @@ async function openFile(i) {
   if (!diffEditor) { diffEditor = monaco.editor.createDiffEditor($('monaco'),
     {originalEditable: false, modifiedEditable: false, readOnly: true, ...editorOpts(),
      renderSideBySide: false, useInlineViewWhenSpaceIsLimited: true,
-     hideUnchangedRegions: {enabled: opts.hide, contextLineCount: opts.context,
+     hideUnchangedRegions: {enabled: true, contextLineCount: opts.context,
        minimumLineCount: 10, revealLineCount: 10}});
     diffEditor.getOriginalEditor().updateOptions({readOnly: true});
     diffEditor.getModifiedEditor().updateOptions({readOnly: true}); syncSubEditors(); }
@@ -468,16 +463,13 @@ const bind = (id, key, parse = v => v) => { const el = $(id); BINDINGS.push([el,
   el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key];
   el.onchange = () => { opts[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
     applyOptions();
-    if (key === 'wrap') $('diffwrap').classList.toggle('wrap', opts.wrap);
     if (['context', 'ignore', 'word', 'inter'].includes(key) && $('monaco').hidden) showFullDiff(); }; };
-bind('opt-hide', 'hide'); bind('opt-context', 'context', Number);
+bind('opt-context', 'context', Number);
 bind('opt-ignore', 'ignore'); bind('opt-word', 'word'); bind('opt-inter', 'inter', Number);
-bind('opt-wrap', 'wrap'); bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky');
-bind('opt-fold', 'fold'); bind('opt-brackets', 'brackets'); bind('opt-lines', 'lines');
-bind('opt-resize', 'resize');
+bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky');
 const syncControls = () => { for (const [el, key] of BINDINGS) {
     el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key]; }
-  $('diffwrap').classList.toggle('wrap', opts.wrap); applyOptions(); };
+  applyOptions(); };
 fetch('/settings').then(r => r.json()).then(s => { Object.assign(opts, s); syncControls(); }).catch(() => {});
 document.getElementById('save-settings').onclick = saveSettings;
 function openRefMenu(x, y, name, kind, isHead) {  // gitk head menu: branch ops only; tags: delete/copy
