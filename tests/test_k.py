@@ -286,6 +286,21 @@ def test_branches_and_tags(tmp_path):
         wk.tag_detail(repo, 'nope')
 
 
+def test_pseudo_order_and_parent(tmp_path):
+    repo = make_repo(tmp_path)
+    (repo / 'b.txt').write_text('staged\n', newline='')
+    git(repo, 'add', 'b.txt')
+    (repo / 'a.txt').write_text('unstaged\n', newline='')
+    commits = wk.list_commits(repo)
+    assert [c['hash'] for c in commits[:2]] == ['UNSTAGED', 'STAGED']
+    assert commits[0]['parents'] == ['STAGED'] and commits[0]['lane'] == commits[1]['lane']
+    assert commits[1]['parents'] == [commits[2]['hash']]  # STAGED sits on HEAD
+    (repo / 'a.txt').write_text('only unstaged\n', newline='')  # drop the staged change
+    git(repo, 'restore', '--staged', 'b.txt')
+    commits = wk.list_commits(repo)
+    assert commits[0]['hash'] == 'UNSTAGED' and commits[0]['parents'] == [commits[1]['hash']]
+
+
 def test_monaco_options(tmp_path):
     repo = make_repo(tmp_path)
     with serve(repo) as (proc, url):

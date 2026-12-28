@@ -85,9 +85,9 @@ def _ref_labels(repo):
 
 
 PSEUDO = {  # gitk-style uncommitted-changes rows; value: (subject, git diff args)
+    'UNSTAGED': ('Local uncommitted changes, not checked in to index', ['diff']),
     'STAGED': ('Local uncommitted changes, checked in to index but not committed',
-               ['diff', '--cached']),
-    'UNSTAGED': ('Local uncommitted changes, not checked in to index', ['diff'])}
+               ['diff', '--cached'])}
 
 
 def _pseudo(repo, kind):
@@ -135,7 +135,10 @@ def list_commits(repo, limit=200):
         commits.append({
             'hash': parts[0], 'parents': parts[1].split() if parts[1] else [], 'author': parts[2],
             'date': parts[3], 'subject': parts[4], 'refs': labels.get(parts[0], [])})
-    commits = [p for kind in PSEUDO if (p := _pseudo(repo, kind))] + commits
+    unstaged, staged = _pseudo(repo, 'UNSTAGED'), _pseudo(repo, 'STAGED')
+    if unstaged and staged:
+        unstaged['parents'] = ['STAGED']  # worktree diffs against the index
+    commits = ([unstaged] if unstaged else []) + ([staged] if staged else []) + commits
     graph, width = _lanes(commits)
     return [{'width': width, **c, **g} for c, g in zip(commits, graph)]
 
@@ -449,7 +452,8 @@ async function select(hash, keepDiffOpts = true) {
   selected = hash; renderCommits();
   detail = await getJSON('/commit/' + hash);
   const d = detail;
-  branches = await getJSON('/branches/' + (hash in PSEUDO_JS ? d.parents[0] : hash));
+  let base = d.parents[0]; while (base in PSEUDO_JS) base = (await getJSON('/commit/' + base)).parents[0];
+  branches = await getJSON('/branches/' + base);
   $('chead').innerHTML = `<b>${esc(d.message.split('\\n')[0])}</b>\\n${esc(d.message.split('\\n').slice(1).join('\\n'))}\\n`
     + `<span class=meta>${d.committer.name ? `committer: ${esc(d.committer.name)} &lt;${esc(d.committer.email)}&gt; ${esc(d.committer.date)}` : ''}`
     + `<br>commit: <span style="font-family:ui-monospace,monospace" title="${d.hash}">${short(d.hash)}</span> · parents: ${d.parents.map(p => byHash[p] ? `<a data-nav="${p}">${short(p)}</a>` : short(p)).join(', ') || '—'}`
@@ -681,7 +685,8 @@ def main():
                     try:
                         head = run_git(repo, 'rev-parse', 'HEAD').strip()
                         detail = {
-                            'hash': kind, 'parents': [head],
+                            'hash': kind, 'parents': ['STAGED']
+                            if kind == 'UNSTAGED' and _pseudo(repo, 'STAGED') else [head],
                             'author': {'name': '', 'email': '', 'date': ''},
                             'committer': {'name': '', 'email': '', 'date': ''},
                             'message': PSEUDO[kind][0], 'files': pseudo_files(repo, kind)}
