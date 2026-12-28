@@ -496,12 +496,13 @@ const ansiToHtml = line => {  // --word-diff=color emits ANSI SGR: 31=removed, 3
   return out;
 };
 function renderDiff(text) {
-  const cls = l => l.startsWith('+') && !l.startsWith('+++') ? 'add'
-    : l.startsWith('-') && !l.startsWith('---') ? 'del'
+  const hdr = l => /^(--- (a\\/|\\/dev\\/null)|\\+{3} (b\\/|\\/dev\\/null))/.test(l);  // file headers only, not content lines starting -- / ++
+  const cls = l => l.startsWith('+') && !hdr(l) ? 'add'
+    : l.startsWith('-') && !hdr(l) ? 'del'
     : l.startsWith('@@') ? 'hunk'
-    : l.startsWith('diff --git') ? 'head' : l.startsWith('index ') || l.startsWith('---') || l.startsWith('+++') ? 'meta' : '';
+    : l.startsWith('diff --git') ? 'head' : l.startsWith('index ') || hdr(l) ? 'meta' : '';
   // word-diff ANSI-wraps headers: classify on the stripped line; drop ---/+++ (dup of diff --git)
-  $('diff').innerHTML = text.split('\\n').filter(l => { const p = l.replace(/\\x1b\\[[0-9;]*m/g, ''); return !p.startsWith('--- ') && !p.startsWith('+++ '); }).map(l => `<span class="${cls(l.replace(/\\x1b\\[[0-9;]*m/g, ''))}">`
+  $('diff').innerHTML = text.split('\\n').filter(l => !hdr(l.replace(/\\x1b\\[[0-9;]*m/g, ''))).map(l => `<span class="${cls(l.replace(/\\x1b\\[[0-9;]*m/g, ''))}">`
     + (l.includes('\x1b') ? ansiToHtml(l) : esc(l)) + '</span>').join('\\n');
 }
 const PALETTE = ['#e06c75', '#61afef', '#98c379', '#e5c07b', '#c678dd', '#56b6c2', '#d19a66', '#abb2bf'];

@@ -401,7 +401,8 @@ def test_monaco_options(tmp_path):
         assert 'id=opt-view' not in page  # inline-only
         assert 'readOnly: true' in page and 'hideUnchangedRegions' in page
         assert 'syncSubEditors' in page  # minimap/folding must reach sub-editors
-        assert "base ? await getJSON('/branches/' + base) : []" in page  # root commit has no parent
+        assert "base ? await getJSON('/branches/' + base) : []" in page  # root has no parent
+        assert "const hdr = l =>" in page  # drops only a//b//dev/null headers, not -- / ++ lines
         assert "fetch('/settings')" in page  # settings persisted server-side, not localStorage
         assert 'localStorage' not in page
         urllib.request.urlopen(
