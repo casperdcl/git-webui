@@ -311,6 +311,7 @@ def test_monaco_options(tmp_path):
         for opt in ('opt-hide', 'opt-wrap', 'opt-fold', 'opt-brackets', 'opt-lines', 'opt-resize'):
             assert f'id={opt}' not in page  # hardcoded on, not in UI/settings
         assert "wordWrap: 'on'" in page and "folding: true" in page and "lineNumbers: 'on'" in page
+        assert "scrollbar: {vertical: opts.minimap ? 'hidden' : 'auto'}" in page
         assert 'id=save-settings' in page  # one-off save, per-app key
         assert 'persist' not in page
         assert 'id=opt-view' not in page  # inline-only

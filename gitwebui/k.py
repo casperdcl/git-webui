@@ -356,14 +356,14 @@ const saveSettings = async () => {
     'Content-Type': 'application/json'}, body: JSON.stringify(opts)});
   $('status').textContent = res.ok ? 'Settings saved' : 'Failed to save settings'; };
 const editorOpts = () => ({automaticLayout: true, wordWrap: 'on',
-  diffWordWrap: 'on', minimap: {enabled: opts.minimap},
+  diffWordWrap: 'on', minimap: {enabled: opts.minimap}, scrollbar: {vertical: opts.minimap ? 'hidden' : 'auto'},
   stickyScroll: {enabled: opts.sticky}, folding: true,
   bracketPairColorization: {enabled: true}, lineNumbers: 'on',
   quickSuggestions: {other: false, comments: false, strings: false},
   suggestions: {showStatusBar: false}});
-const syncSubEditors = () => {  // DiffEditor forces folding/minimap off (sticky too with hideUnchanged)
+const syncSubEditors = () => {  // DiffEditor forces folding off (sticky too with hideUnchanged)
   for (const sub of [diffEditor.getOriginalEditor(), diffEditor.getModifiedEditor()])
-    sub.updateOptions({minimap: {enabled: opts.minimap}, folding: true,
+    sub.updateOptions({minimap: {enabled: opts.minimap}, scrollbar: {vertical: opts.minimap ? 'hidden' : 'auto'}, folding: true,
       bracketPairColorization: {enabled: true},
       stickyScroll: {enabled: false}}); };  // hideUnchangedRegions is always on, so sub-editors keep sticky off
 const applyOptions = () => { if (!diffEditor) return;

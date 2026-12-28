@@ -58,7 +58,7 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
     sticky: false, fold: true, brackets: true, lines: true, resize: true};
   const allEditors = [], diffEditors = [];
   const editorOpts = () => ({automaticLayout: true, wordWrap: opts.wrap ? 'on' : 'off',
-    diffWordWrap: opts.wrap ? 'on' : 'inherit', minimap: {enabled: opts.minimap},
+    diffWordWrap: opts.wrap ? 'on' : 'inherit', minimap: {enabled: opts.minimap}, scrollbar: {vertical: opts.minimap ? 'hidden' : 'auto'},
     stickyScroll: {enabled: opts.sticky}, folding: opts.fold,
     bracketPairColorization: {enabled: opts.brackets}, lineNumbers: opts.lines ? 'on' : 'off',
     enableSplitViewResizing: opts.resize, quickSuggestions: {other: false, comments: false, strings: false},
@@ -91,7 +91,7 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
          minimumLineCount: 10, revealLineCount: 10}});
     e.setModel({original: monaco.editor.createModel(orig, lang), modified: worktreeModel});
     for (const sub of [e.getOriginalEditor(), e.getModifiedEditor()])
-      sub.updateOptions({minimap: {enabled: opts.minimap}, folding: opts.fold,
+      sub.updateOptions({minimap: {enabled: opts.minimap}, scrollbar: {vertical: opts.minimap ? 'hidden' : 'auto'}, folding: opts.fold,
         bracketPairColorization: {enabled: opts.brackets},
         stickyScroll: {enabled: opts.sticky && !opts.hide}});
     allEditors.push(e); diffEditors.push(e); return e; };

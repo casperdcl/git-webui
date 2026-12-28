@@ -47,7 +47,7 @@ require(['vs/editor/editor.main'], async () => {
 const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false,
     sticky: false, fold: true, brackets: true, lines: true, resize: true};
   const editorOpts = () => ({automaticLayout: true, wordWrap: opts.wrap ? 'on' : 'off',
-    diffWordWrap: opts.wrap ? 'on' : 'inherit', minimap: {enabled: opts.minimap},
+    diffWordWrap: opts.wrap ? 'on' : 'inherit', minimap: {enabled: opts.minimap}, scrollbar: {vertical: opts.minimap ? 'hidden' : 'auto'},
     stickyScroll: {enabled: opts.sticky}, folding: opts.fold,
     bracketPairColorization: {enabled: opts.brackets}, lineNumbers: opts.lines ? 'on' : 'off',
     enableSplitViewResizing: opts.resize, quickSuggestions: {other: false, comments: false, strings: false},
@@ -76,9 +76,9 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
   if ('__MODE__' === 'dir') await show();
   else await diff.setModel({original: monaco.editor.createModel(await get('/file/local'), lang),
                  modified: monaco.editor.createModel(await get('/file/remote'), lang)});
-  const syncSubEditors = () => {  // DiffEditor forces folding/minimap off (sticky too with hideUnchanged)
+  const syncSubEditors = () => {  // DiffEditor forces folding off (sticky too with hideUnchanged)
     for (const sub of [diff.getOriginalEditor(), diff.getModifiedEditor()])
-      sub.updateOptions({minimap: {enabled: opts.minimap}, folding: opts.fold,
+      sub.updateOptions({minimap: {enabled: opts.minimap}, scrollbar: {vertical: opts.minimap ? 'hidden' : 'auto'}, folding: opts.fold,
         bracketPairColorization: {enabled: opts.brackets},
         stickyScroll: {enabled: opts.sticky && !opts.hide}}); };
   syncSubEditors();
