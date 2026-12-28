@@ -856,7 +856,7 @@ def main():
                     self.send_text('unknown commit', 400)
                     return
                 try:
-                    parents = commit_detail(repo, rev, with_tags=False)['parents']
+                    parents = run_git(repo, 'rev-list', '--parents', '-n', '1', rev).split()[1:]
                     self.send_text(commit_diff(repo, rev, parents, query))
                 except RuntimeError as e:
                     self.send_text(str(e), 500)
