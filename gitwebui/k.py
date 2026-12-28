@@ -140,7 +140,60 @@ def list_commits(repo, limit=200):
     return [{'width': width, **c, **g} for c, g in zip(commits, graph)]
 
 
-def commit_detail(repo, rev):
+def list_branches(repo, rev):
+    """Branches containing rev as [{name, kind, tip}] for the chead branch list."""
+    out = []
+    for kind, pat in (('branch', 'refs/heads'), ('remote', 'refs/remotes')):
+        for line in run_git(repo, 'for-each-ref', f'--contains={rev}',
+                            '--format=%(refname)%00%(objectname)', pat).splitlines():
+            ref, tip = line.split('\x00')
+            out.append({
+                'name': ref.split('/', 2)[-1] if kind == 'branch' else ref[len(pat) + 1:],
+                'kind': kind, 'tip': tip})
+    return out
+
+
+def tag_detail(repo, name):
+    """Annotated tag: message, tagger, signing key id (None for lightweight/unsigned)."""
+    if not NAME_RE.match(name) or '..' in name.split('/'):
+        raise ValueError(f'invalid tag: {name!r}')
+    ref = f'refs/tags/{name}'
+    if run_git(repo, 'cat-file', '-t', ref).strip() == 'commit':
+        return {'name': name, 'lightweight': True, 'message': '', 'tagger': None, 'key': None}
+    raw = run_git(repo, 'cat-file', '-p', ref)
+    head, _, body = raw.partition('\n\n')
+    tagger = next((line[7:] for line in head.splitlines() if line.startswith('tagger ')), None)
+    message = body.split('-----BEGIN PGP SIGNATURE-----')[0].rstrip('\n')
+    res = subprocess.run(['git', 'verify-tag', '-v', ref], cwd=repo, capture_output=True,
+                         text=True)  # nosec B603, B607
+    key = re.search(r'using \w+ key(?: ID)? ([0-9A-Fa-f]+)', res.stdout + res.stderr)
+    return {
+        'name': name, 'lightweight': False, 'message': message, 'tagger': tagger,
+        'key': key.group(1) if key else None}
+
+
+def tag_neighbors(repo, rev):
+    """{'follows': nearest ancestor tag, 'precedes': nearest tag after rev} (3 git calls)."""
+    by_target = {}  # commit hash -> {'name', 'tip'}; annotated tags win over lightweight
+    for line in run_git(repo, 'for-each-ref',
+                        '--format=%(refname)%00%(objectname)%00%(*objectname)',
+                        'refs/tags').splitlines():
+        ref, obj, peeled = line.split('\x00')
+        target = peeled or obj
+        if target not in by_target or peeled:
+            by_target[target] = {'name': ref[len('refs/tags/'):], 'tip': target}
+
+    def first(lines):
+        return next((by_target[h] for h in lines if h in by_target), None)
+
+    return {
+        'follows': first(run_git(repo, 'rev-list', rev).splitlines()),  # rev first, then parents
+        'precedes': first(
+            run_git(repo, 'rev-list', '--topo-order', '--reverse', '--all',
+                    f'^{rev}').splitlines())}  # parents first: shallowest descendant
+
+
+def commit_detail(repo, rev, with_tags=True):
     raw = run_git(repo, 'show', '-s', '--date=iso-strict',
                   '--pretty=format:%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%cn%x1f%ce%x1f%cd%x1f%B', rev)
     parts = raw.split('\x1f', 8)
@@ -149,7 +202,8 @@ def commit_detail(repo, rev):
     return {
         'hash': parts[0], 'parents': parts[1].split() if parts[1] else [],
         'author': {'name': parts[2], 'email': parts[3], 'date': parts[4]},
-        'committer': {'name': parts[5], 'email': parts[6], 'date': parts[7]}, 'message': parts[8]}
+        'committer': {'name': parts[5], 'email': parts[6], 'date': parts[7]}, 'message': parts[8],
+        **({'tags': tag_neighbors(repo, parts[0])} if with_tags else {})}
 
 
 def _diff_base(repo, rev, parents):
@@ -291,7 +345,7 @@ const $ = id => document.getElementById(id);
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const short = h => h.slice(0, 7);
 const PSEUDO_JS = {STAGED: 1, UNSTAGED: 1};
-let commits = [], byHash = {}, children = {}, selected = null, detail = null, diffEditor = null, monacoReady = null;
+let commits = [], byHash = {}, children = {}, branches = [], selected = null, detail = null, diffEditor = null, monacoReady = null;
 const opts = {context: 3, ignore: '', word: '', inter: 0,
   minimap: false, sticky: false};
 const saveSettings = async () => {
@@ -385,20 +439,24 @@ function renderCommits() {
     tr.oncontextmenu = e => { e.preventDefault();
       if (!(tr.dataset.hash in PSEUDO_JS)) openMenu(e.clientX, e.clientY, tr.dataset.hash); };
   }
-  for (const el of $('rows').querySelectorAll('.ref'))
+  for (const el of $('rows').querySelectorAll('.ref')) {
+    if (el.dataset.kind === 'tag') el.onclick = e => { e.stopPropagation(); showTag(el.dataset.ref); };
     if (el.dataset.kind !== 'head')
       el.oncontextmenu = e => { e.preventDefault(); e.stopPropagation();
-        openRefMenu(e.clientX, e.clientY, el.dataset.ref, el.dataset.kind, !!el.dataset.head); };
+        openRefMenu(e.clientX, e.clientY, el.dataset.ref, el.dataset.kind, !!el.dataset.head); }; }
 }
 async function select(hash, keepDiffOpts = true) {
   selected = hash; renderCommits();
   detail = await getJSON('/commit/' + hash);
   const d = detail;
+  branches = await getJSON('/branches/' + (hash in PSEUDO_JS ? d.parents[0] : hash));
   $('chead').innerHTML = `<b>${esc(d.message.split('\\n')[0])}</b>\\n${esc(d.message.split('\\n').slice(1).join('\\n'))}\\n`
     + `<span class=meta>${d.committer.name ? `committer: ${esc(d.committer.name)} &lt;${esc(d.committer.email)}&gt; ${esc(d.committer.date)}` : ''}`
-    + `<br>commit: <span style="font-family:ui-monospace,monospace;word-break:break-all">${d.hash}</span> · parents: ${d.parents.map(p => byHash[p] ? `<a data-nav="${p}">${short(p)}</a>` : short(p)).join(', ') || '—'}`
-    + ` · children: ${(children[hash] || []).map(p => byHash[p] ? `<a data-nav="${p}">${short(p)}</a>` : short(p)).join(', ') || '—'}</span>`;
+    + `<br>commit: <span style="font-family:ui-monospace,monospace" title="${d.hash}">${short(d.hash)}</span> · parents: ${d.parents.map(p => byHash[p] ? `<a data-nav="${p}">${short(p)}</a>` : short(p)).join(', ') || '—'}`
+    + ` · children: ${(children[hash] || []).map(p => byHash[p] ? `<a data-nav="${p}">${short(p)}</a>` : short(p)).join(', ') || '—'}</span>`
+    + `<div class=meta>branches: ${branches.map(b => `<a data-tip="${b.tip}">${esc(b.name)}</a>`).join(', ') || '—'}${d.tags ? ` · follows: ${d.tags.follows ? `<a data-tip="${d.tags.follows.tip}">${esc(d.tags.follows.name)}</a>` : '—'} · precedes: ${d.tags.precedes ? `<a data-tip="${d.tags.precedes.tip}">${esc(d.tags.precedes.name)}</a>` : '—'}` : ''}</div>`;
   for (const a of $('chead').querySelectorAll('[data-nav]')) a.onclick = () => select(a.dataset.nav);
+  for (const a of $('chead').querySelectorAll('[data-tip]')) a.onclick = () => select(a.dataset.tip);
   $('files').innerHTML = d.files.map((f, i) => `<li data-i="${i}">
     <span class="st st-${f.status}">${f.status}</span> ${esc(f.old_path ? f.old_path + ' → ' : '')}${esc(f.path)}
     <span style="opacity:.7">+${f.added} −${f.deleted}</span></li>`).join('');
@@ -491,6 +549,14 @@ function openRefMenu(x, y, name, kind, isHead) {  // gitk head menu: branch ops 
     }});
 }
 async function refresh() { commits = await getJSON('/commits'); byHash = Object.fromEntries(commits.map(c => [c.hash, c])); renderCommits(); if (selected) select(selected); }
+async function showTag(name) {  // replace the commit info; no files/diff for a tag
+  const t = await (await fetch('/tag/' + encodeURIComponent(name))).json();
+  $('files').innerHTML = '';
+  $('monaco').hidden = true; $('imgs').hidden = true; $('diffwrap').hidden = true;
+  $('chead').innerHTML = `<b>tag ${esc(t.name)}</b>${t.lightweight ? ' (lightweight)' : ''}`
+    + `<span class=meta>${t.tagger ? `<br>tagger: ${esc(t.tagger)}` : ''}`
+    + (t.message ? `<pre style="white-space:pre-wrap;margin:2px 0">${esc(t.message)}</pre>` : '')
+    + (t.key ? `<br>signing key: ${esc(t.key)}` : '') + '</span>'; }
 async function doAction(body) {
   const res = await postAction(body); $('status').textContent = res.ok ? res.message || 'done' : res.error || 'failed';
   if (res.ok) refresh();
@@ -598,6 +664,17 @@ def main():
                 self.send_json(load_settings('gitwebui-k'))
             elif path == '/commits':
                 self.send_json(list_commits(repo, args.limit))
+            elif path.startswith('/branches/'):
+                rev = verify_rev(repo, unquote(path[10:]))
+                if not rev:
+                    self.send_text('unknown commit', 400)
+                    return
+                self.send_json(list_branches(repo, rev))
+            elif path.startswith('/tag/'):
+                try:
+                    self.send_json(tag_detail(repo, unquote(path[5:])))
+                except (RuntimeError, ValueError) as e:
+                    self.send_text(str(e), 400)
             elif path.startswith('/commit/'):
                 kind = unquote(path[8:])
                 if kind in PSEUDO:
@@ -637,7 +714,7 @@ def main():
                     self.send_text('unknown commit', 400)
                     return
                 try:
-                    parents = commit_detail(repo, rev)['parents']
+                    parents = commit_detail(repo, rev, with_tags=False)['parents']
                     self.send_text(commit_diff(repo, rev, parents, query))
                 except RuntimeError as e:
                     self.send_text(str(e), 500)

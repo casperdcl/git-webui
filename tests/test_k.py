@@ -53,7 +53,8 @@ def post_action(url, body, token='bad'):
 
 def git(repo, *args, env=None):
     subprocess.run(
-        ['git', *args], cwd=repo, check=True, capture_output=True, env={
+        ['git', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', *args], cwd=repo,
+        check=True, capture_output=True, env={
             **os.environ, 'GIT_AUTHOR_NAME': 'A U Thor', 'GIT_AUTHOR_EMAIL': 'a@x',
             'GIT_COMMITTER_NAME': 'C O Mitter', 'GIT_COMMITTER_EMAIL': 'c@x',
             'GIT_AUTHOR_DATE': '2024-01-01T00:00:00+00:00',
@@ -89,8 +90,8 @@ def test_lanes_merge(tmp_path):
     assert len(merge['parents']) == 2
     assert merge['parent_lanes'] == [merge['lane'], 1]  # second parent opens a new lane
     main = next(c for c in commits if c['subject'] == 'main commit')
-    assert main['parent_lanes'] == [main['lane']]  # first parent continues the same lane
     root = commits[-1]
+    assert main['parent_lanes'] == [root['lane']]  # root already pending via 'side commit'
     assert root['parents'] == [] and root['parent_lanes'] == []
 
 
@@ -242,6 +243,47 @@ def test_worktree_elsewhere(tmp_path):
                 url + '/exit', data=b'', method='POST', headers={
                     'X-Gitwebui-Token': re.search(r"const TOKEN = '([^']+)'",
                                                   get(url, '/')).group(1)}), timeout=5)
+
+
+def test_branches_and_tags(tmp_path):
+    env = {
+        **os.environ, 'GIT_AUTHOR_NAME': 'A U Thor', 'GIT_AUTHOR_EMAIL': 'a@x',
+        'GIT_COMMITTER_NAME': 'C O Mitter', 'GIT_COMMITTER_EMAIL': 'c@x'}
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    git(repo, 'init', '-q', '-b', 'main')
+    (repo / 'a.txt').write_text('one\n', newline='')
+    for cmd in (['add', '.'], ['commit', '-q', '-m', 'root']):
+        subprocess.run(['git', '-c', 'commit.gpgsign=false', *cmd], cwd=repo, check=True,
+                       capture_output=True, env=env)
+    subprocess.run(['git', 'branch', 'side'], cwd=repo, check=True, capture_output=True)  # at root
+    subprocess.run(['git', '-c', 'tag.gpgsign=false', 'tag', 'root-tag'], cwd=repo, check=True,
+                   capture_output=True)
+    (repo / 'a.txt').write_text('two\n', newline='')
+    subprocess.run(['git', '-c', 'commit.gpgsign=false', 'commit', '-q', '-am', 'second'],
+                   cwd=repo, check=True, capture_output=True, env=env)
+    subprocess.run(
+        ['git', '-c', 'tag.gpgsign=false', 'tag', '-a', '-m', 'release notes\nsecond line', 'v1'],
+        cwd=repo, check=True, capture_output=True, env=env)
+    subprocess.run(['git', '-c', 'tag.gpgsign=false', 'tag', 'lw'], cwd=repo, check=True,
+                   capture_output=True)
+    tip = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=repo, capture_output=True, text=True,
+                         check=True).stdout.strip()
+    root = subprocess.run(['git', 'rev-parse', 'HEAD~1'], cwd=repo, capture_output=True, text=True,
+                          check=True).stdout.strip()
+    assert {b['name'] for b in wk.list_branches(repo, root)} == {'main', 'side'}
+    assert {b['name']: b['tip']
+            for b in wk.list_branches(repo, tip)} == {'main': tip}  # side diverged
+    assert wk.tag_neighbors(repo, root) == {
+        'follows': {'name': 'root-tag', 'tip': root}, 'precedes': {'name': 'v1', 'tip': tip}}
+    assert wk.tag_neighbors(repo, tip)['precedes'] is None
+    v1 = wk.tag_detail(repo, 'v1')
+    assert (v1['lightweight'] is False and v1['message'] == 'release notes\nsecond line'
+            and v1['key'] is None and v1['tagger'].startswith('C O Mitter <c@x>'))
+    assert wk.tag_detail(repo, 'lw') == {
+        'name': 'lw', 'lightweight': True, 'message': '', 'tagger': None, 'key': None}
+    with pytest.raises((RuntimeError, ValueError)):
+        wk.tag_detail(repo, 'nope')
 
 
 def test_monaco_options(tmp_path):
