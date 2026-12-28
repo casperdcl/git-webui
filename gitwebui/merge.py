@@ -26,7 +26,7 @@ HTML = '''<!doctype html><title>git-webui-merge</title><!-- # noqa: E501 -->
 main{display:flex;flex-direction:column;height:calc(100vh - 52px)}
 main>div{display:flex;flex-direction:column;border:1px solid #999;min-height:0}
 main h2{margin:0;padding:4px 8px;font-size:12px;background:var(--pane,#eee)}@media(prefers-color-scheme:dark){:root{--pane:#2d2d2d}}
-.ed{flex:1;min-height:0}.row{display:flex;flex:1;min-height:0}.row>div{flex:1;min-height:0}
+.ed{flex:1;min-height:0}.row{display:flex;flex-direction:row;flex:1;min-height:0}.row>div{display:flex;flex-direction:column;flex:1;min-height:0}
 #result-pane,#diff-pane{flex:1}</style>
 <header><b>git-webui-merge</b>
 <span id=merge-controls><button id=local>Use LOCAL</button><button id=remote>Use REMOTE</button><button id=take-local>Take LOCAL hunk</button><button id=take-remote>Take REMOTE hunk</button></span><button id=save>Save &amp; Exit</button><button id=exit>Exit without Saving</button>
