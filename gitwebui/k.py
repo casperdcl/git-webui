@@ -332,7 +332,8 @@ function renderDiff(text) {
     : l.startsWith('-') && !l.startsWith('---') ? 'del'
     : l.startsWith('@@') ? 'hunk'
     : l.startsWith('diff --git') ? 'head' : l.startsWith('index ') || l.startsWith('---') || l.startsWith('+++') ? 'meta' : '';
-  $('diff').innerHTML = text.split('\\n').map(l => `<span class="${cls(l)}">`
+  // word-diff ANSI-wraps headers: classify on the stripped line; drop ---/+++ (dup of diff --git)
+  $('diff').innerHTML = text.split('\\n').filter(l => { const p = l.replace(/\\x1b\\[[0-9;]*m/g, ''); return !p.startsWith('--- ') && !p.startsWith('+++ '); }).map(l => `<span class="${cls(l.replace(/\\x1b\\[[0-9;]*m/g, ''))}">`
     + (l.includes('\x1b') ? ansiToHtml(l) : esc(l)) + '</span>').join('\\n');
 }
 const PALETTE = ['#e06c75', '#61afef', '#98c379', '#e5c07b', '#c678dd', '#56b6c2', '#d19a66', '#abb2bf'];
