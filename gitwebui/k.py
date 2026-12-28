@@ -117,16 +117,28 @@ def pseudo_files(repo, kind):
             for line in run_git(repo, *args, '--name-status').splitlines() if line]
 
 
-def list_commits(repo, limit=200):
-    raw = run_git(repo, 'log', '--all', '--topo-order', '-n', str(limit), '--date=iso-strict',
-                  '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s')
-    labels = _ref_labels(repo)
+SEARCH_SCOPES = {'all', 'message', 'author', 'committer', 'hash', 'refname', 'path', 'diff'}
+
+
+def _finalize(repo, commits, labels=None):
+    labels = _ref_labels(repo) if labels is None else labels
     try:
         for line in run_git(repo, 'stash', 'list', '--format=%H%x1f%gd').splitlines():
             h, gd = line.split('\x1f')
             labels.setdefault(h, []).append({'name': gd, 'kind': 'stash'})
     except RuntimeError:
         pass
+    for c in commits:
+        c['refs'] = labels.get(c['hash'], [])
+    if {'UNSTAGED', 'STAGED'} <= {c['hash'] for c in commits}:
+        next(c for c in commits if c['hash'] == 'UNSTAGED')['parents'] = ['STAGED']
+    graph, width = _lanes(commits)
+    return [{'width': width, **c, **g} for c, g in zip(commits, graph)]
+
+
+def _list_commits(repo, limit, git_args=(), pseudo=True):
+    raw = run_git(repo, 'log', '--all', '--topo-order', '-n', str(limit), '--date=iso-strict',
+                  '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s', *git_args)
     commits = []
     for line in raw.splitlines():
         parts = line.split('\x1f')
@@ -134,13 +146,77 @@ def list_commits(repo, limit=200):
             continue
         commits.append({
             'hash': parts[0], 'parents': parts[1].split() if parts[1] else [], 'author': parts[2],
-            'date': parts[3], 'subject': parts[4], 'refs': labels.get(parts[0], [])})
-    unstaged, staged = _pseudo(repo, 'UNSTAGED'), _pseudo(repo, 'STAGED')
-    if unstaged and staged:
-        unstaged['parents'] = ['STAGED']  # worktree diffs against the index
-    commits = ([unstaged] if unstaged else []) + ([staged] if staged else []) + commits
-    graph, width = _lanes(commits)
-    return [{'width': width, **c, **g} for c, g in zip(commits, graph)]
+            'date': parts[3], 'subject': parts[4]})
+    return _finalize(
+        repo, ([p for kind in PSEUDO if (p := _pseudo(repo, kind))] if pseudo else []) + commits)
+
+
+def list_commits(repo, limit=200, q='', scope='all', ci=True):
+    """Commits matching regex q in scope; q='' lists the latest limit (gitk search)."""
+    if not q:
+        return _list_commits(repo, limit)
+    if scope not in SEARCH_SCOPES:
+        raise ValueError(f'unknown search scope: {scope!r}')
+    try:
+        rx = re.compile(q, re.IGNORECASE if ci else 0)
+    except re.error as e:
+        raise ValueError(f'invalid regex: {q!r}') from e
+    if scope == 'diff':
+        args = ['-G' + q, '-U0'] + (['-i'] if ci else [])
+    elif scope in ('message', 'author', 'committer'):
+        args = [{'message': '--grep', 'author': '--author', 'committer': '--committer'}[scope] +
+                '=' + q] + (['-i'] if ci else [])
+    if scope in ('diff', 'message', 'author', 'committer'):
+        return _list_commits(repo, limit, args,
+                             pseudo=False)  # git filters before -n; no pseudo rows
+    if scope in ('hash', 'refname'):  # no git regex on hash/refnames: filter in Python
+        raw = run_git(repo, 'log', '--all', '--topo-order', '--date=iso-strict',
+                      '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s')
+        labels = _ref_labels(repo)
+        commits = []
+        for line in raw.splitlines():
+            parts = line.split('\x1f')
+            if len(parts) == 5 and (rx.search(parts[0]) if scope == 'hash' else any(
+                    rx.search(r['name']) for r in labels.get(parts[0], []))):
+                commits.append({
+                    'hash': parts[0], 'parents': parts[1].split() if parts[1] else [],
+                    'author': parts[2], 'date': parts[3], 'subject': parts[4]})
+        return _finalize(repo, commits, labels)[:limit]
+    if scope == 'path':  # no git regex on filenames: fetch --name-only once, filter in Python
+        commits, paths = [], []
+        for line in run_git(repo, 'log', '--all', '--topo-order', '--date=iso-strict',
+                            '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s',
+                            '--name-only').splitlines():
+            if '\x1f' in line:
+                parts = line.split('\x1f')
+                if len(parts) == 5:
+                    commits.append({
+                        'hash': parts[0], 'parents': parts[1].split() if parts[1] else [],
+                        'author': parts[2], 'date': parts[3], 'subject': parts[4]})
+                    paths.append([])
+            elif line and paths:
+                paths[-1].append(line)
+        return _finalize(repo,
+                         [c for c, ps in zip(commits, paths) if any(rx.search(p)
+                                                                    for p in ps)])[:limit]
+    # 'all': OR over message body, author/committer name+email, hash, ref names
+    raw = run_git(repo, 'log', '--all', '--topo-order', '--date=iso-strict',
+                  '--pretty=format:%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%cn%x1f%ce%x1f%B%x1e')
+    labels = _ref_labels(repo)
+    commits = []
+    for rec in raw.split('\x1e'):
+        parts = rec.strip('\n').split('\x1f')
+        if len(parts) != 8:
+            continue
+        fields = [
+            parts[0], parts[2], parts[3], parts[5], parts[6], parts[7],
+            *(r['name'] for r in labels.get(parts[0], []))]
+        if any(rx.search(f) for f in fields):
+            commits.append({
+                'hash': parts[0], 'parents': parts[1].split() if parts[1] else [],
+                'author': parts[2], 'date': parts[4],
+                'subject': parts[7].splitlines()[0] if parts[7] else ''})
+    return _finalize(repo, commits, labels)[:limit]
 
 
 def list_branches(repo, rev):
@@ -316,6 +392,7 @@ main{display:flex;flex-direction:column;height:calc(100vh - 52px)}#commits{overf
 #chead .meta{font-size:12px;opacity:.8}#chead a{cursor:pointer;text-decoration:underline}
 #diffwrap{flex:1;overflow:auto;font:12px/1.5 ui-monospace,monospace;padding:6px 10px}
 #diffwrap pre{margin:0}#diffwrap.wrap pre{white-space:pre-wrap;overflow-wrap:break-word}#diffwrap .add{color:#2e9e44}#diffwrap .del{color:#d11}#diffwrap .hunk{color:#36c}#diffwrap .head{font-weight:700}#diffwrap .meta{opacity:.7}
+#search{display:flex;gap:4px;align-items:center}#vbar{align-self:stretch;border-left:1px solid #999}
 input:disabled,select:disabled{opacity:.4}
 #monaco,#imgs{flex:1;min-height:0}.imgs{display:flex;gap:8px}#imgs figure{margin:0;flex:1;min-width:0}#imgs img{max-width:100%;border:1px solid #999}
 #files{list-style:none;margin:0;padding:0}#files li{padding:3px 8px;cursor:pointer}#files li.sel{background:#4da6ff55}#files li:hover{background:#8882}
@@ -324,6 +401,11 @@ input:disabled,select:disabled{opacity:.4}
 #graph .conn{stroke:#000;stroke-width:1}@media(prefers-color-scheme:dark){#graph .conn{stroke:#666}:root{--pane:#2d2d2d}}#menu div{padding:4px 8px;cursor:pointer;white-space:nowrap}#menu div:hover{background:#4da6ff55}#menu div[aria-disabled=true]{opacity:.4;cursor:default}
 #status{margin-left:auto}</style>
 <header><b>git-webui-k</b><span id=repo></span>
+<span id=search><input id=search-q placeholder="Search regex" size=18>
+<select id=search-scope><option value=all>Commit</option><option value=message>↳ Message</option><option value=author>↳ Author</option><option value=committer>↳ Committer</option><option value=hash>↳ Hash</option><option value=refname>↳ Refname</option><option value=path>Path</option><option value=diff>diff</option></select>
+<label><input type=checkbox id=search-ci checked> Ignore case</label>
+<span id=search-count></span></span>
+<span id=vbar></span>
 <label>Context <input type=number id=opt-context min=0 max=50 value=3></label>
 <label><input type=checkbox id=opt-ignore> Ignore space</label>
 <label><input type=checkbox id=opt-word> Word-diff</label>
@@ -552,7 +634,21 @@ function openRefMenu(x, y, name, kind, isHead) {  // gitk head menu: branch ops 
       default: navigator.clipboard.writeText(name); $('status').textContent = 'Copied ' + name; break;
     }});
 }
-async function refresh() { commits = await getJSON('/commits'); byHash = Object.fromEntries(commits.map(c => [c.hash, c])); renderCommits(); if (selected) select(selected); }
+let search = {q: '', scope: 'all', ci: true};
+async function refresh() {
+  const p = new URLSearchParams(search);
+  const res = await fetch('/commits' + (search.q ? '?' + p : ''));
+  if (!res.ok) { $('status').textContent = 'Invalid search'; return; }
+  commits = await res.json(); byHash = Object.fromEntries(commits.map(c => [c.hash, c]));
+  $('search-count').textContent = search.q ? `${commits.length} match${commits.length === 1 ? '' : 'es'}` : '';
+  renderCommits();
+  if (selected in byHash) select(selected);
+  else if (commits.length) select(commits[0].hash);
+  else { selected = null; $('chead').textContent = ''; $('files').innerHTML = ''; $('diff').textContent = ''; } }
+let searchTimer;
+const applySearch = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => {
+  search = {q: $('search-q').value, scope: $('search-scope').value, ci: $('search-ci').checked}; refresh(); }, 250); };
+$('search-q').oninput = applySearch; $('search-scope').onchange = applySearch; $('search-ci').onchange = applySearch;
 async function showTag(name) {  // replace the commit info; no files/diff for a tag
   const t = await (await fetch('/tag/' + encodeURIComponent(name))).json();
   $('files').innerHTML = '';
@@ -601,7 +697,7 @@ document.addEventListener('click', e => {  // click outside editor/options/file 
     const keep = ['monaco', 'imgs', 'files', 'chead'].some(id => $(id).contains(e.target))
       || e.target.closest('header');
     if (!keep) showFullDiff(); } }, true);
-refresh().then(() => select(commits[0].hash));
+refresh();
 setInterval(() => fetch('/ping'), 2000); // server exits once the tab closes
 </script>'''
 
@@ -668,7 +764,15 @@ def main():
             elif path == '/settings':
                 self.send_json(load_settings('gitwebui-k'))
             elif path == '/commits':
-                self.send_json(list_commits(repo, args.limit))
+                try:
+                    self.send_json(
+                        list_commits(repo, args.limit,
+                                     query.get('q', [''])[0],
+                                     query.get('scope', ['all'])[0],
+                                     query.get('ci', ['1'])[0] != '0'))
+                except ValueError as e:
+                    self.send_text(str(e), 400)
+                    return
             elif path.startswith('/branches/'):
                 rev = verify_rev(repo, unquote(path[10:]))
                 if not rev:

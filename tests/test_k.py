@@ -185,6 +185,55 @@ def test_endpoints(tmp_path):
                                                   get(url, '/')).group(1)}), timeout=5)
 
 
+def test_search(tmp_path):
+    repo = make_repo(tmp_path)
+    assert [c['subject']
+            for c in wk.list_commits(repo, q='main', scope='message')] == ['main commit']
+    assert [c['subject']
+            for c in wk.list_commits(repo, q='^side', scope='message')] == ['side commit']
+    assert len(wk.list_commits(repo, q='A U Thor', scope='author')) == 5  # all authors
+    assert wk.list_commits(repo, q='nobody', scope='author') == []
+    assert [c['subject'] for c in wk.list_commits(repo, q='b\\.txt', scope='path')
+            ] == ['side commit']  # merges have no --name-only diff
+    assert [c['subject']
+            for c in wk.list_commits(repo, q='TWO', scope='diff', ci=False)] == ['main commit']
+    assert [c['subject'] for c in wk.list_commits(repo, q='two', scope='diff', ci=False)
+            ] == ['main commit', 'root']  # removed line counts
+    assert [c['subject'] for c in wk.list_commits(repo, q='one', scope='diff', ci=False)
+            ] == ['root']  # context-only in main commit
+    assert len(wk.list_commits(repo, q='MAIN', scope='message', ci=True)) == 1
+    assert wk.list_commits(repo, q='MAIN', scope='message', ci=False) == []
+    assert [c['subject'] for c in wk.list_commits(repo, q='pic', scope='all')] == ['add pic']
+    pic = next(c for c in wk.list_commits(repo) if c['subject'] == 'add pic')
+    assert [c['subject']
+            for c in wk.list_commits(repo, q=pic['hash'][:7], scope='hash')] == ['add pic']
+    assert wk.list_commits(repo, q='^main$', scope='hash') == []
+    assert [c['subject']
+            for c in wk.list_commits(repo, q='^side$', scope='refname')] == ['side commit']
+    assert [c['subject']
+            for c in wk.list_commits(repo, q='^main$', scope='refname')] == ['add pic']
+    with pytest.raises(ValueError):
+        wk.list_commits(repo, q='(')
+    with pytest.raises(ValueError):
+        wk.list_commits(repo, q='x', scope='bogus')
+    with serve(repo) as (proc, url):
+        page = get(url, '/')
+        assert 'id=search-q' in page and 'id=search-up' not in page and 'id=search-down' not in page
+        assert [c['subject']
+                for c in json.loads(get(url, '/commits?q=merge&scope=message'))] == ['merge side']
+        assert [c['subject'] for c in json.loads(get(url, '/commits?q=main&scope=message&ci=0'))
+                ] == ['main commit']
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            get(url, '/commits?q=%28')
+        assert excinfo.value.code == 400
+        excinfo.value.close()
+        urllib.request.urlopen(
+            urllib.request.Request(
+                url + '/exit', data=b'', method='POST', headers={
+                    'X-Gitwebui-Token': re.search(r"const TOKEN = '([^']+)'",
+                                                  get(url, '/')).group(1)}), timeout=5)
+
+
 def test_save_file_unstaged(tmp_path):
     repo = make_repo(tmp_path)
     (repo / 'a.txt').write_text('edited\n', newline='')  # unstaged change
