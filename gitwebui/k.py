@@ -224,12 +224,12 @@ def range_diff(repo, a, b):
     return run_git(repo, 'diff', '--find-renames', f'{a}..{b}')
 
 
-def file_blob(repo, rev, path, side='commit'):
+def file_blob(repo, rev, path, side='commit', worktree=None):
     """Raw bytes at rev (side='commit') or first parent (side='parent'); None if absent."""
     if rev in PSEUDO:  # STAGED: parent=HEAD, commit=index; UNSTAGED: parent=index, commit=worktree
         if rev == 'UNSTAGED' and side == 'commit':
             try:
-                return (repo / path).read_bytes()
+                return ((worktree or repo) / path).read_bytes()
             except OSError:
                 return None
         spec = f':{path}' if (rev == 'STAGED') == (side == 'commit') else f'HEAD:{path}'
@@ -549,6 +549,10 @@ def main():
     args = parser.parse_args()
     args.limit = max(1, args.limit)
     repo = Path(args.repo).resolve()
+    try:  # prefer core.worktree if possible
+        worktree = Path(run_git(repo, 'rev-parse', '--show-toplevel').strip()).resolve()
+    except RuntimeError:
+        worktree = repo  # bare repo
     try:
         run_git(repo, 'rev-parse', '--git-dir')
         if not list_commits(repo, 1):
@@ -650,7 +654,8 @@ def main():
                 if rev not in PSEUDO and not verify_rev(repo, rev):
                     self.send_text('unknown commit', 400)
                     return
-                data = file_blob(repo, rev, unquote(rel), query.get('side', ['commit'])[0])
+                data = file_blob(repo, rev, unquote(rel),
+                                 query.get('side', ['commit'])[0], worktree)
                 if data is None:
                     self.send_text('no such file', 404)
                 elif is_binary(data):
@@ -663,7 +668,8 @@ def main():
                 if rev not in PSEUDO and not verify_rev(repo, rev):
                     self.send_text('unknown commit', 400)
                     return
-                data = file_blob(repo, rev, unquote(rel), query.get('side', ['commit'])[0])
+                data = file_blob(repo, rev, unquote(rel),
+                                 query.get('side', ['commit'])[0], worktree)
                 if data is None:
                     self.send_text('no such file', 404)
                 else:
@@ -705,8 +711,8 @@ def main():
             if self.path == '/save-file':  # UNSTAGED worktree edits only
                 try:
                     body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-                    target = (repo / body['path']).resolve()
-                    if (body.get('rev') != 'UNSTAGED' or not target.is_relative_to(repo)
+                    target = (worktree / body['path']).resolve()
+                    if (body.get('rev') != 'UNSTAGED' or not target.is_relative_to(worktree)
                             or not isinstance(body.get('content'), str)):
                         raise ValueError
                 except (KeyError, ValueError, TypeError):

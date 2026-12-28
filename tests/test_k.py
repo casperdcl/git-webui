@@ -209,6 +209,41 @@ def test_save_file_unstaged(tmp_path):
                                    headers={'X-Gitwebui-Token': token}), timeout=5)
 
 
+def test_worktree_elsewhere(tmp_path):
+    # .git dir with core.worktree elsewhere (e.g. ~/gits/dotfiles): UNSTAGED reads/saves
+    # must hit the worktree, not <git-dir>/<path>.
+    env = {
+        **os.environ, 'GIT_AUTHOR_NAME': 'A U Thor', 'GIT_AUTHOR_EMAIL': 'a@x',
+        'GIT_COMMITTER_NAME': 'C O Mitter', 'GIT_COMMITTER_EMAIL': 'c@x'}
+    gitdir, worktree = tmp_path / 'dotfiles.git', tmp_path / 'home'
+    gitdir.mkdir()
+    worktree.mkdir()
+    git(gitdir, 'init', '-q', '-b', 'main')
+    gitdir = gitdir / '.git'  # pass the .git dir, as with ~/gits/dotfiles
+    git(gitdir, 'config', 'core.worktree', str(worktree))
+    (worktree / 'a.txt').write_text('one\n', newline='')
+    for cmd in (['add', '.'], ['commit', '-q', '-m', 'root']):
+        subprocess.run([
+            'git', '-c', 'commit.gpgsign=false', f'--git-dir={gitdir}', f'--work-tree={worktree}',
+            *cmd], cwd=worktree, check=True, capture_output=True, env=env)
+    (worktree / 'a.txt').write_text('edited\n', newline='')
+    with serve(gitdir) as (proc, url):
+        assert get(url, '/file/UNSTAGED/a.txt?side=commit') == 'edited\n'
+        token = re.search(r"const TOKEN = '([^']+)'", get(url, '/')).group(1)
+        req = urllib.request.Request(
+            url + '/save-file',
+            data=json.dumps({'rev': 'UNSTAGED', 'path': 'a.txt', 'content': 'saved\n'}).encode(),
+            method='POST', headers={'X-Gitwebui-Token': token, 'Content-Type': 'application/json'})
+        assert json.loads(urllib.request.urlopen(req, timeout=5).read()) == {'ok': True}
+        assert (worktree / 'a.txt').read_text() == 'saved\n'
+        assert not (gitdir / 'a.txt').exists()
+        urllib.request.urlopen(
+            urllib.request.Request(
+                url + '/exit', data=b'', method='POST', headers={
+                    'X-Gitwebui-Token': re.search(r"const TOKEN = '([^']+)'",
+                                                  get(url, '/')).group(1)}), timeout=5)
+
+
 def test_monaco_options(tmp_path):
     repo = make_repo(tmp_path)
     with serve(repo) as (proc, url):
