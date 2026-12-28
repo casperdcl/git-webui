@@ -201,6 +201,14 @@ def test_search(tmp_path):
             ] == ['main commit', 'root']  # removed line counts
     assert [c['subject'] for c in wk.list_commits(repo, q='one', scope='diff', ci=False)
             ] == ['root']  # context-only in main commit
+    assert {c['subject']
+            for c in wk.list_commits(repo, q='main|side', scope='message')
+            } == {'merge side', 'main commit', 'side commit'}  # Python re, not git BRE
+    assert {c['subject']
+            for c in wk.list_commits(repo, q='(side|merge)', scope='message')
+            } == {'merge side', 'side commit'}
+    assert len(wk.list_commits(repo, q='Thor|Mitter', scope='author')) == 5
+    assert len(wk.list_commits(repo, q='C O Mitter', scope='committer')) == 5
     assert len(wk.list_commits(repo, q='MAIN', scope='message', ci=True)) == 1
     assert wk.list_commits(repo, q='MAIN', scope='message', ci=False) == []
     assert [c['subject'] for c in wk.list_commits(repo, q='pic', scope='all')] == ['add pic']

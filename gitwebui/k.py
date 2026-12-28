@@ -161,13 +161,9 @@ def list_commits(repo, limit=200, q='', scope='all', ci=True):
         rx = re.compile(q, re.IGNORECASE if ci else 0)
     except re.error as e:
         raise ValueError(f'invalid regex: {q!r}') from e
+    # -G is ERE (like Python); rest are BRE so need filtering
     if scope == 'diff':
-        args = ['-G' + q, '-U0'] + (['-i'] if ci else [])
-    elif scope in ('message', 'author', 'committer'):
-        args = [{'message': '--grep', 'author': '--author', 'committer': '--committer'}[scope] +
-                '=' + q] + (['-i'] if ci else [])
-    if scope in ('diff', 'message', 'author', 'committer'):
-        return _list_commits(repo, limit, args,
+        return _list_commits(repo, limit, ['-G' + q, '-U0'] + (['-i'] if ci else []),
                              pseudo=False)  # git filters before -n; no pseudo rows
     if scope in ('hash', 'refname'):  # no git regex on hash/refnames: filter in Python
         raw = run_git(repo, 'log', '--all', '--topo-order', '--date=iso-strict',
@@ -199,7 +195,7 @@ def list_commits(repo, limit=200, q='', scope='all', ci=True):
         return _finalize(repo,
                          [c for c, ps in zip(commits, paths) if any(rx.search(p)
                                                                     for p in ps)])[:limit]
-    # 'all': OR over message body, author/committer name+email, hash, ref names
+    # message/author/committer/all: Python regex on one body fetch (--grep etc. are BRE, not Python re)
     raw = run_git(repo, 'log', '--all', '--topo-order', '--date=iso-strict',
                   '--pretty=format:%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%cn%x1f%ce%x1f%B%x1e')
     labels = _ref_labels(repo)
@@ -208,15 +204,25 @@ def list_commits(repo, limit=200, q='', scope='all', ci=True):
         parts = rec.strip('\n').split('\x1f')
         if len(parts) != 8:
             continue
-        fields = [
-            parts[0], parts[2], parts[3], parts[5], parts[6], parts[7],
-            *(r['name'] for r in labels.get(parts[0], []))]
-        if any(rx.search(f) for f in fields):
+        if scope == 'message':
+            ok = bool(rx.search(parts[7]))
+        elif scope == 'author':
+            ok = any(rx.search(f) for f in (parts[2], parts[3], f'{parts[2]} <{parts[3]}>'))
+        elif scope == 'committer':
+            ok = any(rx.search(f) for f in (parts[5], parts[6], f'{parts[5]} <{parts[6]}>'))
+        else:  # 'all': OR over message body, author/committer name+email, hash, ref names
+            ok = any(
+                rx.search(f) for f in [
+                    parts[0], parts[2], parts[3], parts[5], parts[6], parts[7], *(
+                        r['name'] for r in labels.get(parts[0], []))])
+        if ok:
             commits.append({
                 'hash': parts[0], 'parents': parts[1].split() if parts[1] else [],
                 'author': parts[2], 'date': parts[4],
                 'subject': parts[7].splitlines()[0] if parts[7] else ''})
-    return _finalize(repo, commits, labels)[:limit]
+            if len(commits) >= limit:
+                break
+    return _finalize(repo, commits, labels)
 
 
 def list_branches(repo, rev):
