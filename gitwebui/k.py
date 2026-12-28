@@ -268,14 +268,20 @@ def tag_neighbors(repo, rev):
         if target not in by_target or peeled:
             by_target[target] = {'name': ref[len('refs/tags/'):], 'tip': target}
 
-    def first(lines):
-        return next((by_target[h] for h in lines if h in by_target), None)
+    def first(
+            *args
+    ):  # stream rev-list and stop at the first tagged commit (nearest in traversal order)
+        with subprocess.Popen(['git', *args], cwd=repo, stdout=subprocess.PIPE,
+                              text=True) as proc:  # nosec B603, B607
+            for line in proc.stdout:
+                if (hit := by_target.get(line.strip())) is not None:
+                    proc.kill()
+                    return hit
+        return None
 
     return {
-        'follows': first(run_git(repo, 'rev-list', rev).splitlines()),  # rev first, then parents
-        'precedes': first(
-            run_git(repo, 'rev-list', '--topo-order', '--reverse', '--all',
-                    f'^{rev}').splitlines())}  # parents first: shallowest descendant
+        'follows': first('rev-list', rev),  # rev first, then parents
+        'precedes': first('rev-list', '--topo-order', '--reverse', '--all', f'^{rev}')}
 
 
 def commit_detail(repo, rev, with_tags=True):
