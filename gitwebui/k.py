@@ -595,11 +595,12 @@ function openMenu(x, y, hash) {
     }});
 }
 document.addEventListener('click', e => {  // click outside editor/options/file list/chead -> unified diff
+  // capture phase: Monaco detaches clicked view-zone nodes (e.g. Show Unchanged Region) before bubbling
   if (!$('menu').hidden && !$('menu').contains(e.target)) $('menu').hidden = true;
   if (!$('monaco').hidden || !$('imgs').hidden) {
     const keep = ['monaco', 'imgs', 'files', 'chead'].some(id => $(id).contains(e.target))
       || e.target.closest('header');
-    if (!keep) showFullDiff(); } });
+    if (!keep) showFullDiff(); } }, true);
 refresh().then(() => select(commits[0].hash));
 setInterval(() => fetch('/ping'), 2000); // server exits once the tab closes
 </script>'''
