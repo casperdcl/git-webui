@@ -4,6 +4,7 @@ Usage:
   git-webui-merge LOCAL BASE REMOTE MERGED  # git mergetool
 """
 import difflib
+import html
 import json
 import os
 import secrets
@@ -26,10 +27,10 @@ HTML = '''<!doctype html><title>git-webui-merge</title><!-- # noqa: E501 -->
 main{display:flex;flex-direction:column;height:calc(100vh - 52px)}
 main>div{display:flex;flex-direction:column;border:1px solid #999;min-height:0}
 main h2{margin:0;padding:4px 8px;font-size:12px;background:var(--pane,#eee)}@media(prefers-color-scheme:dark){:root{--pane:#2d2d2d}}
-.ed{flex:1;min-height:0}.row{display:flex;flex-direction:row;flex:1;min-height:0}.row>div{display:flex;flex-direction:column;flex:1;min-height:0}
-#result-pane,#diff-pane{flex:1}</style>
+.ed{flex:1;min-height:0}.row{display:flex;flex-direction:column;flex:1;min-height:0}.row>div{display:flex;flex-direction:column;flex:1;min-height:0}
+</style>
 <header><b>git-webui-merge</b>
-<span id=merge-controls><button id=local>Use LOCAL</button><button id=remote>Use REMOTE</button><button id=take-local>Take LOCAL hunk</button><button id=take-remote>Take REMOTE hunk</button></span><button id=save>Save &amp; Exit</button><button id=exit>Exit without Saving</button>
+<button id=save>Save &amp; Exit</button><button id=exit>Exit without Saving</button>
 <label>View <select id=opt-view><option value=side>Side by side</option><option value=inline>Inline</option></select></label>
 <label><input type=checkbox id=opt-hide> Hide unchanged</label><label>Context <input type=number id=opt-context min=0 max=50 value=3></label>
 <label><input type=checkbox id=opt-wrap> Wrap</label><label><input type=checkbox id=opt-minimap> Minimap</label>
@@ -40,10 +41,9 @@ main h2{margin:0;padding:4px 8px;font-size:12px;background:var(--pane,#eee)}@med
 <span id=status></span></header>
 <main>
 <div class=row id=merge-panes>
-<div><h2>BASE ↔ LOCAL</h2><div class=ed id=local-diff></div></div>
-<div><h2>BASE ↔ REMOTE</h2><div class=ed id=remote-diff></div></div>
+<div><h2>LOCAL ↔ __FILENAME__</h2><div class=ed id=local-diff></div></div>
+<div><h2>REMOTE ↔ __FILENAME__</h2><div class=ed id=remote-diff></div></div>
 </div>
-<div id=result-pane><h2>RESULT (editable)</h2><div class=ed id=result></div></div>
 </main>
 <script src="__MONACO_SRC__"></script>
 <script>require.config({paths:{vs:'__MONACO_PATH__'}});
@@ -63,28 +63,8 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
     bracketPairColorization: {enabled: opts.brackets}, lineNumbers: opts.lines,
     enableSplitViewResizing: opts.resize, quickSuggestions: {other: false, comments: false, strings: false},
     suggestions: {showStatusBar: false}});
-  const syncSubEditors = e => {  // DiffEditor forces folding/minimap off (sticky too with hideUnchanged)
-    for (const sub of [e.getOriginalEditor(), e.getModifiedEditor()])
-      sub.updateOptions({minimap: {enabled: opts.minimap}, folding: opts.fold,
-        bracketPairColorization: {enabled: opts.brackets},
-        stickyScroll: {enabled: opts.sticky && !opts.hide}}); };
-  const applyOptions = () => {
-    for (const e of allEditors) e.updateOptions(editorOpts());
-    for (const e of diffEditors) { e.updateOptions({renderSideBySide: opts.view === 'side',
-      useInlineViewWhenSpaceIsLimited: opts.view === 'inline', hideUnchangedRegions: {enabled: opts.hide,
-      contextLineCount: opts.context, minimumLineCount: 10, revealLineCount: 10}});
-      syncSubEditors(e); }
-  };
   const saveSettings = async () => { await fetch('/settings', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
     'Content-Type': 'application/json'}, body: JSON.stringify(opts)}); };
-  const mkDiff = (id, a, b, editable = false) => {
-    const e = monaco.editor.createDiffEditor(document.getElementById(id),
-      {originalEditable: false, modifiedEditable: editable, ...editorOpts(),
-       renderSideBySide: opts.view === 'side', useInlineViewWhenSpaceIsLimited: opts.view === 'inline',
-       hideUnchangedRegions: {enabled: opts.hide, contextLineCount: opts.context,
-         minimumLineCount: 10, revealLineCount: 10}});
-    e.setModel({original: monaco.editor.createModel(a, lang), modified: monaco.editor.createModel(b, lang)});
-    syncSubEditors(e); allEditors.push(e); diffEditors.push(e); return e; };
   const BINDINGS = [];
   const bind = (id, key, parse = v => v) => { const el = document.getElementById(id); BINDINGS.push([el, key]);
     el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key];
@@ -100,43 +80,37 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
   bind('opt-resize', 'resize');
     document.getElementById('save-settings').onclick = saveSettings;
   const [b, l, r, m] = await Promise.all([get('/file/base'), get('/file/local'), get('/file/remote'), get('/file/merged')]);
-  const localDiff = mkDiff('local-diff', b, l), remoteDiff = mkDiff('remote-diff', b, r);
-  const result = monaco.editor.create(document.getElementById('result'),
-    {value: m, language: lang, ...editorOpts()});
-  allEditors.push(result);
-  const takeHunk = async (diffEditor, side) => {  // splice the current change's side into RESULT
-    const changes = await diffEditor.getLineChanges();
-    if (!changes?.length) { document.getElementById('status').textContent = 'No changes to take'; return; }
-    const pos = diffEditor.getOriginalEditor().getPosition()?.lineNumber ?? 1;
-    const change = changes.find(c => pos >= c.originalRange.startLineNumber
-      && pos <= Math.max(c.originalRange.endLineNumber, c.originalRange.startLineNumber)) || changes[0];
-    const NL = String.fromCharCode(10);
-    const baseLines = b.split(NL).slice(change.originalRange.startLineNumber - 1, change.originalRange.endLineNumber);
-    const sideLines = (side === 'local' ? l : r).split(NL).slice(change.modifiedRange.startLineNumber - 1, change.modifiedRange.endLineNumber);
-    const text = result.getValue(), needle = baseLines.join(NL);
-    if (!needle) {  // pure insertion: insert before the base line the range points at
-      const lines = text.split(NL); lines.splice(change.originalRange.startLineNumber - 1, 0, ...sideLines);
-      result.setValue(lines.join(NL)); return; }
-    const atts = []; for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) atts.push(at);
-    if (!atts.length) { document.getElementById('status').textContent = 'Hunk not found in RESULT (already edited?)'; return; }
-    const target = change.originalRange.startLineNumber - 1;  // nearest occurrence to the change's base line
-    const lineOf = at => text.slice(0, at).split(NL).length - 1;
-    const at = atts.sort((x, y) => Math.abs(lineOf(x) - target) - Math.abs(lineOf(y) - target) || x - y)[0];
-    result.setValue(text.slice(0, at) + sideLines.join(NL) + text.slice(at + needle.length));
-  };
-  document.getElementById('take-local').onclick = () => takeHunk(localDiff, 'local');
-  document.getElementById('take-remote').onclick = () => takeHunk(remoteDiff, 'remote');
-  // Sync the two BASE panes with each other (each DiffEditor already syncs its own pair).
+  const NL = String.fromCharCode(10);
+  // One shared worktree model: both DiffEditors edit the same text, so the two worktree panes are in sync by construction.
+  const worktreeModel = monaco.editor.createModel(m, lang);
+  const mkDiff = (id, orig) => {
+    const e = monaco.editor.createDiffEditor(document.getElementById(id),
+      {originalEditable: false, modifiedEditable: true, ...editorOpts(),
+       renderSideBySide: opts.view === 'side', useInlineViewWhenSpaceIsLimited: opts.view === 'inline',
+       hideUnchangedRegions: {enabled: opts.hide, contextLineCount: opts.context,
+         minimumLineCount: 10, revealLineCount: 10}});
+    e.setModel({original: monaco.editor.createModel(orig, lang), modified: worktreeModel});
+    for (const sub of [e.getOriginalEditor(), e.getModifiedEditor()])
+      sub.updateOptions({minimap: {enabled: opts.minimap}, folding: opts.fold,
+        bracketPairColorization: {enabled: opts.brackets},
+        stickyScroll: {enabled: opts.sticky && !opts.hide}});
+    allEditors.push(e); diffEditors.push(e); return e; };
+  const localDiff = mkDiff('local-diff', l), remoteDiff = mkDiff('remote-diff', r);
+  const applyOptions = () => {
+    for (const e of allEditors) e.updateOptions(editorOpts());
+    for (const e of diffEditors) e.updateOptions({renderSideBySide: opts.view === 'side',
+      useInlineViewWhenSpaceIsLimited: opts.view === 'inline', hideUnchangedRegions: {enabled: opts.hide,
+      contextLineCount: opts.context, minimumLineCount: 10, revealLineCount: 10}}); };
+  // Sync scroll across all four sub-editors (each DiffEditor already syncs its own pair).
   let syncing = false;
-  const sync = (from, to) => { if (syncing) return; syncing = true;
-    to.getOriginalEditor().setScrollTop(from.getOriginalEditor().getScrollTop()); syncing = false; };
-  localDiff.getOriginalEditor().onDidScrollChange(() => sync(localDiff, remoteDiff));
-  remoteDiff.getOriginalEditor().onDidScrollChange(() => sync(remoteDiff, localDiff));
-  document.getElementById('local').onclick = () => result.setValue(l);
-  document.getElementById('remote').onclick = () => result.setValue(r);
+  const subs = [localDiff, remoteDiff].flatMap(e => [e.getOriginalEditor(), e.getModifiedEditor()]);
+  for (const from of subs) from.onDidScrollChange(() => {
+    if (syncing) return; syncing = true;
+    for (const to of subs) if (to !== from) to.setScrollTop(from.getScrollTop());
+    syncing = false; });
   document.getElementById('save').onclick = async e => {
     e.target.disabled = true;
-    const res = await fetch('/save', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN}, body: result.getValue()});
+    const res = await fetch('/save', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN}, body: worktreeModel.getValue()});
     document.getElementById('status').textContent = res.ok ? 'Saved — closing…'
       : res.status === 409 ? 'Conflict markers remain — fix and save again' : 'Save failed';
     if (res.ok) setTimeout(() => window.close(), 300); else e.target.disabled = false;
@@ -227,10 +201,10 @@ def main():
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.end_headers()
                 self.wfile.write(
-                    HTML.replace('__TOKEN__',
-                                 token).replace('__MONACO_SRC__',
-                                                monaco_src).replace('__MONACO_PATH__',
-                                                                    monaco_path).encode())
+                    HTML.replace('__TOKEN__', token).replace('__MONACO_SRC__', monaco_src).replace(
+                        '__MONACO_PATH__',
+                        monaco_path).replace('__FILENAME__',
+                                             html.escape(paths['merged'].name)).encode())
             elif self.path.startswith('/file/') and self.path[6:] in texts:
                 self.send_text(texts[self.path[6:]])
             elif vs_dir and self.path.startswith('/vs/'):

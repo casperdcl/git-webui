@@ -28,7 +28,6 @@ Has some extra features:
 git mergetool
 ```
 
-- editable result
 - diff highlighting
 - scroll sync
 - hide unchanged lines
@@ -39,7 +38,6 @@ git mergetool
 - bracket matching
 - line numbers
 - syntax highlighting
-- BASE↔LOCAL & BASE↔REMOTE diff editors
 
 ## diff
 

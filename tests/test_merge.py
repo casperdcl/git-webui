@@ -164,7 +164,8 @@ def test_inline_js_parses(tmp_path):
         js = tmp_path / 'page.js'
         js.write_text(script, newline='')
         assert subprocess.run(['node', '--check', str(js)], capture_output=True).returncode == 0
-        assert 'syncSubEditors' in html  # minimap/folding must reach sub-editors
+        assert ('createDiffEditor' in html
+                and 'worktreeModel' in html)  # two DiffEditors sharing one worktree model
         assert post(url, '/exit', token='auto') == 'ok'
 
 
