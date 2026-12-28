@@ -542,7 +542,7 @@ async function select(hash, keepDiffOpts = true) {
   detail = await getJSON('/commit/' + hash);
   const d = detail;
   let base = d.parents[0]; while (base in PSEUDO_JS) base = (await getJSON('/commit/' + base)).parents[0];
-  branches = await getJSON('/branches/' + base);
+  branches = base ? await getJSON('/branches/' + base) : [];  // root commit: no parent to branch-search
   $('chead').innerHTML = `<b>${esc(d.message.split('\\n')[0])}</b>\\n${esc(d.message.split('\\n').slice(1).join('\\n'))}\\n`
     + `<span class=meta>${d.committer.name ? `committer: ${esc(d.committer.name)} &lt;${esc(d.committer.email)}&gt; ${esc(d.committer.date)}` : ''}`
     + `<br>commit: <span style="font-family:ui-monospace,monospace" title="${d.hash}">${short(d.hash)}</span> · parents: ${d.parents.map(p => byHash[p] ? `<a data-nav="${p}">${short(p)}</a>` : short(p)).join(', ') || '—'}`
