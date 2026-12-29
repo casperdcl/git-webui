@@ -117,9 +117,10 @@ def test_auto_merge(base, local, remote, expected):
     assert wm.auto_merge(base, local, remote) == expected
 
 
-@pytest.mark.parametrize('text,expected', [('<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> side\n', True),
-                                           ('||||||| base\n', True), ('a ======= b\n', False),
-                                           ('========\n', False), ('x\n', False)])
+@pytest.mark.parametrize('text,expected', [
+    ('<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> side\n', True),
+    ('<<<<<<< HEAD\n||||||| base\nx\n=======\ny\n>>>>>>> side\n', True), ('||||||| base\n', False),
+    ('=======\n', False), ('a ======= b\n', False), ('========\n', False), ('x\n', False)])
 def test_has_markers(text, expected):
     assert wm.has_markers(text) is expected
 
@@ -136,7 +137,8 @@ def test_merge_save_with_markers_409(tmp_path):
     paths = make_files(tmp_path, local='local\n', base='base\n', remote='remote\n', merged='')
     with serve(paths['local'], paths['base'], paths['remote'], paths['merged']) as (proc, url):
         with pytest.raises(urllib.error.HTTPError) as excinfo:
-            post(url, '/save', b'<<<<<<< HEAD\nlocal\n', token='auto')
+            post(url, '/save', b'<<<<<<< HEAD\nlocal\n=======\nremote\n>>>>>>> side\n',
+                 token='auto')
         assert excinfo.value.code == 409
         excinfo.value.close()
         assert paths['merged'].read_text() == ''  # not written, server still up
