@@ -130,26 +130,47 @@ def has_markers(text):
 def auto_merge(base, local, remote):
     """3-way merge; conflicts fallback to base"""
     bl, ll, rl = (t.splitlines(keepends=True) for t in (base, local, remote))
-
-    def matched(other):
-        return {
-            a + i: b + i
-            for a, b, size in difflib.SequenceMatcher(a=bl, b=other,
-                                                      autojunk=False).get_matching_blocks()
-            for i in range(size)}
-
-    lm, rm = matched(ll), matched(rl)
-    out, i, j, k = [], 0, 0, 0
-    while True:
-        anchor = next((a for a in range(i, len(bl)) if a in lm and a in rm), None)
-        j2, k2 = (lm[anchor], rm[anchor]) if anchor is not None else (len(ll), len(rl))
-        seg_b, seg_l, seg_r = bl[i:anchor], ll[j:j2], rl[k:k2]
-        out.extend(seg_r if seg_l == seg_b else seg_l if seg_r == seg_b else seg_l if seg_l ==
-                   seg_r else seg_b)
-        if anchor is None:
-            break
-        out.append(bl[anchor])
-        i, j, k = anchor + 1, j2 + 1, k2 + 1
+    ops = [
+        difflib.SequenceMatcher(a=bl, b=other, autojunk=False).get_opcodes() for other in (ll, rl)]
+    sides = [ll, rl]
+    cur = [0, 0]  # opcode index per side; both sides stay aligned on the same base position
+    pos = [0, 0]  # other-side line index per side
+    out, i = [], 0
+    while i < len(bl) or any(cur[s] < len(ops[s]) and ops[s][cur[s]][0] != 'equal'
+                             for s in (0, 1)):
+        cur_ops = [ops[s][cur[s]] if cur[s] < len(ops[s]) else None for s in (0, 1)]
+        edits = [s for s in (0, 1) if cur_ops[s] and cur_ops[s][0] != 'equal']
+        if not edits:  # both sides equal here: emit one unchanged base line
+            out.append(bl[i])
+            i += 1
+            for s in (0, 1):
+                pos[s] += 1
+                if pos[s] == cur_ops[s][4]:
+                    cur[s] += 1
+            continue
+        if len(edits) == 1:  # only one side changed this base range: take its replacement
+            s, other = edits[0], 1 - edits[0]
+            _, lo, hi, olo, ohi = cur_ops[s]
+            out.extend(sides[s][olo:ohi])
+            i, pos[s] = hi, ohi
+            cur[s] += 1
+            if cur_ops[other]:  # other side is equal over the same base range: skip it too
+                pos[other] += hi - lo
+                if pos[other] == cur_ops[other][4]:
+                    cur[other] += 1
+            continue
+        # both sides changed at i: take it only if identical; otherwise fall back to base
+        _, lo, hi, olo, ohi = cur_ops[0]
+        _, lo2, hi2, olo2, ohi2 = cur_ops[1]
+        if lo == lo2 and hi == hi2 and sides[0][olo:ohi] == sides[1][olo2:ohi2]:
+            out.extend(sides[0][olo:ohi])
+            i = hi
+        else:
+            out.extend(bl[i:max(hi, hi2)])
+            i = max(hi, hi2)
+        pos[0], pos[1] = ohi, ohi2
+        cur[0] += 1
+        cur[1] += 1
     return ''.join(out)
 
 

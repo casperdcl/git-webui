@@ -108,6 +108,10 @@ def test_usage():
         ('1\n2\n3\n', '2\n3\n', '1\n2\n3\n', '2\n3\n'),  # local delete
         ('1\n2\n3\n', '1\n2\n3\n', '2\n3\n', '2\n3\n'),  # remote delete
         ('1\n2\n3\n', '1\nL\n2\n3\n', '1\nR\n2\n3\n', '1\n2\n3\n'),  # both insert differently
+        ('a\nb\nc\n', 'a\nB\nc\n', 'a\nb\nC\n', 'a\nB\nC\n'),  # adjacent disjoint changes
+        ('a\nb\nc\nd\n', 'a\nB\nc\nd\n', 'a\nb\nc\nD\n',
+         'a\nB\nc\nD\n'),  # no both-unchanged line between edits
+        ('a\nb\n', 'a\nX\nb\n', 'a\nY\nb\n', 'a\nb\n'),  # both insert differently at same point
         ('', '', '', ''),])
 def test_auto_merge(base, local, remote, expected):
     assert wm.auto_merge(base, local, remote) == expected
