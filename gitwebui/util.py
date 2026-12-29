@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 import platformdirs
 from tqdm import tqdm
@@ -34,10 +35,18 @@ def save_settings(app, data):
     path.write_text(json.dumps(data))
 
 
+class _Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # skip socket.getfqdn(host) as
+        # reverse DNS hangs ~35s on macos
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def bind_server(handler_class, start=44884):
     for port in range(start, start + 100):
         try:
-            return ThreadingHTTPServer(('127.0.0.1', port), handler_class)
+            return _Server(('127.0.0.1', port), handler_class)
         except OSError:
             continue
     raise RuntimeError(f'no free port from {start}')
