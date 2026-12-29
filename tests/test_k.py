@@ -368,6 +368,8 @@ def test_search(tmp_path):
             for c in wk.list_commits(repo, q='^side$', scope='refname')] == ['side commit']
     assert [c['subject']
             for c in wk.list_commits(repo, q='^main$', scope='refname')] == ['add pic']
+    assert len(wk.list_commits(repo, limit=2, q='Thor', scope='author')) == 2  # early stop
+    assert len(wk.list_commits(repo, limit=1, q='a', scope='all')) == 1
     with pytest.raises(ValueError):
         wk.list_commits(repo, q='(')
     with pytest.raises(ValueError):

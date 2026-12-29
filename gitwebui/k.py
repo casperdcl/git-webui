@@ -193,6 +193,18 @@ def list_history(repo, path):
                     '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s', '--', path)))
 
 
+def _git_lines(repo, *args):
+    """Yield stdout lines from git, killing the process early when the consumer stops."""
+    proc = subprocess.Popen(['git', *args], cwd=repo, stdout=subprocess.PIPE,
+                            text=True)  # nosec B603, B607
+    try:
+        yield from proc.stdout
+    finally:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+
+
 def list_commits(repo, limit=None, q='', scope='all', ci=True, revs=()):
     """Commits matching regex q in scope; q='' lists revs (default --all). Search ignores revs."""
     if not q:
@@ -208,12 +220,11 @@ def list_commits(repo, limit=None, q='', scope='all', ci=True, revs=()):
         return _list_commits(repo, limit, ['-G' + q, '-U0'] + (['-i'] if ci else []),
                              pseudo=False)  # git filters before -n; no pseudo rows
     if scope in ('hash', 'refname'):  # no git regex on hash/refnames: filter in Python
-        raw = run_git(repo, 'log', '--all', '--topo-order', '--date=iso-strict',
-                      '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s')
         labels = _ref_labels(repo)
         commits = []
-        for line in raw.splitlines():
-            parts = line.split('\x1f')
+        for raw in _git_lines(repo, 'log', '--all', '--topo-order', '--date=iso-strict',
+                              '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s'):
+            parts = raw.rstrip('\n').split('\x1f')
             if len(parts) == 5 and (rx.search(parts[0]) if scope == 'hash' else any(
                     rx.search(r['name']) for r in labels.get(parts[0], []))):
                 commits.append({
@@ -224,9 +235,9 @@ def list_commits(repo, limit=None, q='', scope='all', ci=True, revs=()):
         return _finalize(repo, commits, labels)
     if scope == 'path':  # no git regex on filenames; fetch --name-only once
         commits, paths = [], []
-        for line in run_git(repo, 'log', '--all', '--topo-order', '-m', '--date=iso-strict',
-                            '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s',
-                            '--name-only').splitlines():
+        for raw in _git_lines(repo, 'log', '--all', '--topo-order', '-m', '--date=iso-strict',
+                              '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s', '--name-only'):
+            line = raw.rstrip('\n')
             if '\x1f' in line:
                 if limit and sum(1 for ps in paths if any(rx.search(p) for p in ps)) >= limit:
                     break
@@ -240,15 +251,14 @@ def list_commits(repo, limit=None, q='', scope='all', ci=True, revs=()):
                 paths[-1].append(line)
         return _finalize(repo,
                          [c for c, ps in zip(commits, paths) if any(rx.search(p) for p in ps)])
-    # re (not BRE) on one body fetch
-    raw = run_git(repo, 'log', '--all', '--topo-order', '--date=iso-strict',
-                  '--pretty=format:%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%cn%x1f%ce%x1f%B%x1e')
+    # re (not BRE) on one body fetch, streamed so a limit stops the scan early
     labels = _ref_labels(repo)
     commits = []
-    for rec in raw.split('\x1e'):
+
+    def consider(rec):
         parts = rec.strip('\n').split('\x1f')
         if len(parts) != 8:
-            continue
+            return
         if scope == 'message':
             ok = bool(rx.search(parts[7]))
         elif scope == 'author':
@@ -265,8 +275,21 @@ def list_commits(repo, limit=None, q='', scope='all', ci=True, revs=()):
                 'hash': parts[0], 'parents': parts[1].split() if parts[1] else [],
                 'author': parts[2], 'date': parts[4],
                 'subject': parts[7].splitlines()[0] if parts[7] else ''})
+
+    buffer = ''
+    for line in _git_lines(
+            repo, 'log', '--all', '--topo-order', '--date=iso-strict',
+            '--pretty=format:%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%cn%x1f%ce%x1f%B%x1e'):
+        buffer += line
+        while '\x1e' in buffer:
+            rec, buffer = buffer.split('\x1e', 1)
+            consider(rec)
             if limit and len(commits) >= limit:
                 break
+        if limit and len(commits) >= limit:
+            break
+    if buffer.strip() and not (limit and len(commits) >= limit):
+        consider(buffer)
     return _finalize(repo, commits, labels)
 
 
@@ -956,8 +979,12 @@ def main():
                         self.send_text(str(e), 400)
                     return
                 try:
+                    try:
+                        limit = int(query['limit'][0]) if 'limit' in query else None
+                    except ValueError:
+                        limit = None
                     self.send_json(
-                        list_commits(repo, q=query.get('q', [''])[0],
+                        list_commits(repo, limit=limit, q=query.get('q', [''])[0],
                                      scope=query.get('scope', ['all'])[0],
                                      ci=query.get('ci', ['1'])[0] != '0', revs=revs))
                 except (RuntimeError, ValueError) as e:
