@@ -6,20 +6,18 @@ Usage:
 import argparse
 import base64
 import json
-import os
 import re
 import secrets
-import shutil
 import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .util import (MONACO_VERSION, bind_server, ensure_monaco, guess_lang, load_settings, run_git,
-                   save_settings, verify_rev)
+from .util import (MONACO_VERSION, BaseHandler, bind_server, ensure_monaco, guess_lang,
+                   load_settings, open_browser, read_json_body, run_git, save_settings, serve_vs,
+                   start_idle_watch, verify_rev)
 
 IMAGE_TYPES = {
     '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
@@ -935,24 +933,7 @@ def main():
         monaco_path = f'https://cdn.jsdelivr.net/npm/monaco-editor@{MONACO_VERSION}/min/vs'
     last_ping = None
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def send_bytes(self, data, content_type, status=200):
-            self.send_response(status)
-            self.send_header('Content-Type', content_type)
-            self.send_header('Content-Length', str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def send_text(self, body, status=200):
-            data = body.encode() if isinstance(body, str) else body
-            self.send_bytes(data, 'text/plain; charset=utf-8', status)
-
-        def send_json(self, obj, status=200):
-            self.send_bytes(json.dumps(obj).encode(), 'application/json; charset=utf-8', status)
-
+    class Handler(BaseHandler):
         def do_GET(self):
             nonlocal last_ping
             parsed = urlparse(self.path)
@@ -1091,16 +1072,8 @@ def main():
             elif path.startswith('/lang'):
                 p = query.get('path', [''])[0]
                 self.send_text(guess_lang(p, ''))
-            elif vs_dir and path.startswith('/vs/'):
-                target = (vs_dir / unquote(path[4:])).resolve()
-                if target.is_relative_to(vs_dir) and target.is_file():
-                    types = {
-                        '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf',
-                        '.wasm': 'application/wasm'}
-                    self.send_bytes(target.read_bytes(),
-                                    types.get(target.suffix, 'application/octet-stream'))
-                else:
-                    self.send_text('not found', 404)
+            elif (vs := serve_vs(vs_dir, path)):
+                self.send_bytes(*vs)
             elif path == '/ping':
                 last_ping = time.time()
                 self.send_text('ok')
@@ -1113,8 +1086,7 @@ def main():
                 return
             if self.path == '/settings':
                 try:
-                    save_settings('gitwebui-k',
-                                  json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                    save_settings('gitwebui-k', read_json_body(self))
                 except (KeyError, ValueError, TypeError):
                     self.send_text('bad request', 400)
                     return
@@ -1122,7 +1094,7 @@ def main():
                 return
             if self.path == '/save-file':  # UNSTAGED worktree edits only
                 try:
-                    body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                    body = read_json_body(self)
                     target = (worktree / body['path']).resolve()
                     if (body.get('rev') != 'UNSTAGED' or not target.is_relative_to(worktree)
                             or not isinstance(body.get('content'), str)):
@@ -1142,7 +1114,7 @@ def main():
                 self.send_text('not found', 404)
                 return
             try:
-                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                body = read_json_body(self)
             except (KeyError, ValueError, TypeError):
                 self.send_text('bad request', 400)
                 return
@@ -1222,22 +1194,9 @@ def main():
     server = bind_server(Handler)
     url = f'http://127.0.0.1:{server.server_address[1]}/'
     print(f'git-webui-k: {repo} at {url}', flush=True)
-    opener = next((w for n in ('termux-open', 'xdg-open', 'open') if (w := shutil.which(n))), None)
-    if opener and not os.environ.get('GITWEBUI_NO_BROWSER'):
-        subprocess.Popen([opener, url], stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL)  # nosec B603
-
-    def idle_watch():
-        started = time.time()
-        while True:
-            if last_ping is None and time.time() - started > 10:
-                break
-            if last_ping is not None and time.time() - last_ping >= 6:
-                break
-            time.sleep(1)
-        server.shutdown()
-
-    threading.Thread(target=idle_watch, daemon=True).start()
+    open_browser(url)
+    threading.Thread(target=start_idle_watch, args=(server, lambda: last_ping),
+                     daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

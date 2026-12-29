@@ -10,9 +10,10 @@ import tarfile
 import time
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
+from urllib.parse import unquote
 
 import platformdirs
 from tqdm import tqdm
@@ -155,6 +156,63 @@ def guess_lang(path, text):
         if first[0].startswith('<'):
             return 'xml'
     return 'plaintext'
+
+
+class BaseHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send_bytes(self, data, content_type, status=200):
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def send_text(self, body, status=200):
+        data = body.encode() if isinstance(body, str) else body
+        self.send_bytes(data, 'text/plain; charset=utf-8', status)
+
+    def send_json(self, obj, status=200):
+        self.send_bytes(json.dumps(obj).encode(), 'application/json; charset=utf-8', status)
+
+
+def serve_vs(vs_dir, path):
+    """(data, content_type) for a cached Monaco file under /vs/, else None."""
+    if not vs_dir or not path.startswith('/vs/'):
+        return None
+    target = (vs_dir / unquote(path[4:])).resolve()
+    if not target.is_relative_to(vs_dir) or not target.is_file():
+        return None
+    return (target.read_bytes(), {
+        '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf',
+        '.wasm': 'application/wasm'}.get(target.suffix, 'application/octet-stream'))
+
+
+def read_json_body(handler):
+    """Parsed JSON request body; raises KeyError/ValueError/TypeError on bad input."""
+    return json.loads(handler.rfile.read(int(handler.headers['Content-Length'])))
+
+
+def open_browser(url):
+    import shutil
+    import subprocess
+    opener = next((w for n in ('termux-open', 'xdg-open', 'open') if (w := shutil.which(n))), None)
+    if opener and not os.environ.get('GITWEBUI_NO_BROWSER'):
+        subprocess.Popen([opener, url], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)  # nosec B603
+
+
+def start_idle_watch(server, last_ping):
+    """Shutdown `server` once the page has not pinged for 6s (or never loaded in 10s)."""
+    started = time.time()
+    while True:
+        if last_ping() is None and time.time() - started > 10:
+            break
+        if last_ping() is not None and time.time() - last_ping() >= 6:
+            break
+        time.sleep(1)
+    server.shutdown()
 
 
 def run_git(repo, *args, check=True, text=True):
