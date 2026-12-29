@@ -18,9 +18,10 @@ PNG = bytes.fromhex('89504e470d0a1a0a') + b'\x00\x00\x00\rIHDR'  # enough for /b
 
 
 @contextmanager
-def serve(repo):
+def serve(repo, *args):
     proc = subprocess.Popen(
-        [sys.executable, '-m', 'gitwebui.k', str(repo)], stdout=subprocess.PIPE, text=True, env={
+        [sys.executable, '-m', 'gitwebui.k', str(repo), *args], stdout=subprocess.PIPE, text=True,
+        env={
             **os.environ, 'GITWEBUI_NO_BROWSER': '1', 'GIT_AUTHOR_NAME': 'A U Thor',
             'GIT_AUTHOR_EMAIL': 'a@x', 'GIT_COMMITTER_NAME': 'C O Mitter',
             'GIT_COMMITTER_EMAIL': 'c@x'})
@@ -427,6 +428,32 @@ def test_inline_js_parses(tmp_path):
                 url + '/exit', data=b'', method='POST', headers={
                     'X-Gitwebui-Token': re.search(r"const TOKEN = '([^']+)'",
                                                   get(url, '/')).group(1)}), timeout=5)
+
+
+def test_cli_revs_and_select(tmp_path):
+    repo = make_repo(tmp_path)
+    assert {c['subject']
+            for c in wk.list_commits(repo, revs=['HEAD~2..HEAD'])
+            } == {'add pic', 'merge side', 'side commit'}
+    assert wk._valid_revs(repo, ['HEAD~1..HEAD', '^main']) is True
+    assert wk._valid_revs(repo, ['deadbeef']) is False
+    assert wk._valid_revs(repo, ['HEAD..deadbeef']) is False
+    tip = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=repo, capture_output=True,
+                         text=True).stdout.strip()
+    with serve(repo, '--select-commit', tip) as (proc, url):
+        page = get(url, '/')
+        expected = (f'let commits = [], byHash = {{}}, children = {{}}, '
+                    f'branches = [], selected = "{tip}"')
+        assert expected in page
+        assert [c['hash'] for c in json.loads(get(url, '/commits'))][:1] == [tip]
+        urllib.request.urlopen(
+            urllib.request.Request(
+                url + '/exit', data=b'', method='POST', headers={
+                    'X-Gitwebui-Token': re.search(r"const TOKEN = '([^']+)'",
+                                                  get(url, '/')).group(1)}), timeout=5)
+    assert subprocess.run(
+        [sys.executable, '-m', 'gitwebui.k',
+         str(repo), '--select-commit', 'deadbeef'], capture_output=True).returncode == 2
 
 
 def test_usage(tmp_path):

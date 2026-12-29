@@ -137,9 +137,19 @@ def _finalize(repo, commits, labels=None):
     return [{'width': width, **c, **g} for c, g in zip(commits, graph)]
 
 
-def _list_commits(repo, limit=None, git_args=(), pseudo=True):
-    raw = run_git(repo, 'log', '--all', '--topo-order', *(['-n', str(limit)] if limit else []),
-                  '--date=iso-strict', '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s', *git_args)
+def _valid_revs(repo, revs):
+    """True if every rev-list token (range endpoints included) names a commit."""
+    for token in revs:
+        for part in re.split(r'\.{2,3}', token):
+            if part and not verify_rev(repo, part.lstrip('^')):
+                return False
+    return True
+
+
+def _list_commits(repo, limit=None, git_args=(), pseudo=True, revs=()):
+    raw = run_git(repo, 'log', *(revs or ['--all']), '--topo-order',
+                  *(['-n', str(limit)] if limit else []), '--date=iso-strict',
+                  '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s', *git_args)
     commits = []
     for line in raw.splitlines():
         parts = line.split('\x1f')
@@ -152,10 +162,10 @@ def _list_commits(repo, limit=None, git_args=(), pseudo=True):
         repo, ([p for kind in PSEUDO if (p := _pseudo(repo, kind))] if pseudo else []) + commits)
 
 
-def list_commits(repo, limit=None, q='', scope='all', ci=True):
-    """Commits matching regex q in scope; q='' lists all commits (gitk search)."""
+def list_commits(repo, limit=None, q='', scope='all', ci=True, revs=()):
+    """Commits matching regex q in scope; q='' lists revs (default --all). Search ignores revs."""
     if not q:
-        return _list_commits(repo, limit)
+        return _list_commits(repo, limit, revs=revs)
     if scope not in SEARCH_SCOPES:
         raise ValueError(f'unknown search scope: {scope!r}')
     try:
@@ -462,7 +472,7 @@ const $ = id => document.getElementById(id);
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const short = h => h.slice(0, 7);
 const PSEUDO_JS = {STAGED: 1, UNSTAGED: 1};
-let commits = [], byHash = {}, children = {}, branches = [], selected = null, detail = null, diffEditor = null, monacoReady = null;
+let commits = [], byHash = {}, children = {}, branches = [], selected = __SELECT__, detail = null, diffEditor = null, monacoReady = null;
 const opts = {context: 3, ignore: false, word: false, inter: 0,
   minimap: false, sticky: false};
 const saveSettings = async () => {
@@ -738,17 +748,35 @@ setInterval(() => fetch('/ping'), 2000); // server exits once the tab closes
 
 
 def main():
+    raw, pathspec = sys.argv[1:], [
+    ]  # '--' separates revs from pathspecs (REMAINDER would swallow revs)
+    if '--' in raw:
+        raw, pathspec = raw[:raw.index('--')], raw[raw.index('--') + 1:]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('repo', nargs='?', default='.')
-    args = parser.parse_args()
-    repo = Path(args.repo).resolve()
+    parser.add_argument('revs', nargs='*')
+    parser.add_argument('--select-commit', dest='select_commit', default=None)
+    args = parser.parse_args(raw)
+    if Path(args.repo).is_dir(
+    ):  # first positional is the repo; otherwise it is a rev (repo defaults to '.')
+        repo_arg, revs = args.repo, args.revs
+    else:
+        repo_arg, revs = '.', [args.repo] + args.revs
+    repo = Path(repo_arg).resolve()
+    if revs and not _valid_revs(repo, revs):
+        print(f'git-webui-k: unknown revision: {revs}', file=sys.stderr)
+        return 2
+    initial_select = verify_rev(repo, args.select_commit) if args.select_commit else None
+    if args.select_commit and not initial_select:
+        print(f'git-webui-k: unknown commit: {args.select_commit}', file=sys.stderr)
+        return 2
     try:  # prefer core.worktree if possible
         worktree = Path(run_git(repo, 'rev-parse', '--show-toplevel').strip()).resolve()
     except RuntimeError:
         worktree = repo  # bare repo
     try:
         run_git(repo, 'rev-parse', '--git-dir')
-        if not list_commits(repo, 1):
+        if not list_commits(repo, 1, revs=revs):
             raise RuntimeError('no commits')
     except (RuntimeError, OSError) as e:
         print(f'git-webui-k: {repo} is not a git repo with commits: {e}', file=sys.stderr)
@@ -791,9 +819,9 @@ def main():
                 self.end_headers()
                 self.wfile.write(
                     HTML.replace('__TOKEN__',
-                                 token).replace('__MONACO_SRC__',
-                                                monaco_src).replace('__MONACO_PATH__',
-                                                                    monaco_path).encode())
+                                 token).replace('__SELECT__', json.dumps(initial_select)).replace(
+                                     '__MONACO_SRC__',
+                                     monaco_src).replace('__MONACO_PATH__', monaco_path).encode())
             elif path == '/settings':
                 self.send_json(load_settings('gitwebui-k'))
             elif path == '/commits':
@@ -801,7 +829,7 @@ def main():
                     self.send_json(
                         list_commits(repo, q=query.get('q', [''])[0],
                                      scope=query.get('scope', ['all'])[0],
-                                     ci=query.get('ci', ['1'])[0] != '0'))
+                                     ci=query.get('ci', ['1'])[0] != '0', revs=revs))
                 except ValueError as e:
                     self.send_text(str(e), 400)
                     return
