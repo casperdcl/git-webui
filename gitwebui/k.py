@@ -103,18 +103,34 @@ def _pseudo(repo, kind):
         'refs': []}
 
 
+def _parse_numstat(text):
+    """[(key, added, deleted)] from --numstat output; key is path, or 'old => new' for renames."""
+    return [(fields[2], 0 if fields[0] == '-' else int(fields[0]),
+             0 if fields[1] == '-' else int(fields[1])) for line in text.splitlines()
+            if len(fields := line.split('\t')) == 3]
+
+
+def _numstat_entries(repo, *args):
+    return _parse_numstat(run_git(repo, *args, '--numstat'))
+
+
+def _take_counts(entries, *keys):
+    """Pop first entry matching a key; 'old => new' entries also match the new name."""
+    for key in keys:
+        for i, (entry_key, added, deleted) in enumerate(entries):
+            if entry_key == key or entry_key.rsplit(' => ', 1)[-1] == key:
+                entries.pop(i)
+                return added, deleted
+    return 0, 0
+
+
 def pseudo_files(repo, kind):
     args = PSEUDO[kind][1]
-    counts = {}
-    for line in run_git(repo, *args, '--numstat').splitlines():
-        fields = line.split('\t')
-        if len(fields) == 3:
-            counts[fields[2]] = (0 if fields[0] == '-' else int(fields[0]),
-                                 0 if fields[1] == '-' else int(fields[1]))
+    entries = _numstat_entries(repo, *args)
     return [{
         'status': line.split('\t')[0], 'path': line.split('\t')[-1], 'old_path': None,
-        'added': counts.get(line.split('\t')[-1],
-                            (0, 0))[0], 'deleted': counts.get(line.split('\t')[-1], (0, 0))[1]}
+        **dict(zip(('added', 'deleted'), _take_counts(entries,
+                                                      line.split('\t')[-1])))}
             for line in run_git(repo, *args, '--name-status').splitlines() if line]
 
 
@@ -367,24 +383,15 @@ def commit_files(repo, rev, parents):
     else:
         diff_args = ['diff', '--name-status', '--find-renames', base, rev]
         numstat = run_git(repo, 'diff', '--numstat', base, rev)
-    counts = {}
-    for line in numstat.splitlines():
-        fields = line.split('\t')
-        if len(fields) == 3:
-            counts[fields[2]] = (0 if fields[0] == '-' else int(fields[0]),
-                                 0 if fields[1] == '-' else int(fields[1]))
+    entries = _parse_numstat(numstat)
     files = []
     for line in run_git(repo, *diff_args).splitlines():
         fields = line.split('\t')
         if len(fields) < 2:  # merge -m repeats the commit hash as a section header
             continue
         status, path = fields[0], fields[-1]
-        if status.startswith('R') or status.startswith('C'):
-            path = fields[-1]  # new name; numstat keyed by 'old => new'
-            key = f'{fields[-2]} => {path}'
-            added, deleted = counts.get(key, counts.get(path, (0, 0)))
-        else:
-            added, deleted = counts.get(path, (0, 0))
+        added, deleted = (_take_counts(entries, f'{fields[-2]} => {path}', path)
+                          if status.startswith(('R', 'C')) else _take_counts(entries, path))
         files.append({
             'status': status[0], 'score': status[1:], 'path': path,
             'old_path': fields[-2] if status.startswith(

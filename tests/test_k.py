@@ -96,6 +96,31 @@ def test_lanes_merge(tmp_path):
     assert root['parents'] == [] and root['parent_lanes'] == []
 
 
+def test_commit_files_merge_and_pseudo_rename_counts(tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    git(repo, 'init', '-q', '-b', 'main')
+    (repo / 'f').write_text('1\n2\n3\n', newline='')
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-q', '-m', 'base')
+    git(repo, 'checkout', '-q', '-b', 'side')
+    (repo / 'f').write_text('1\nSIDE\n3\n', newline='')
+    git(repo, 'commit', '-q', '-am', 'side')
+    git(repo, 'checkout', '-q', 'main')
+    (repo / 'f').write_text('1\nMAIN\n3\n', newline='')
+    git(repo, 'commit', '-q', '-am', 'main')
+    git(repo, 'merge', '-q', '-X', 'ours', '--no-ff', '-m', 'merge', 'side')
+    merge = wk.run_git(repo, 'rev-parse', 'HEAD').strip()
+    parents = wk.run_git(repo, 'rev-list', '--parents', '-n', '1', merge).split()[1:]
+    files = wk.commit_files(repo, merge, parents)
+    assert files == [{
+        'status': 'M', 'score': '', 'path': 'f', 'old_path': None, 'added': 1,
+        'deleted': 1}]  # diff vs side parent only; empty diff vs main omitted
+    git(repo, 'mv', 'f', 'g')  # staged rename: numstat key is 'f => g'
+    assert wk.pseudo_files(repo, 'STAGED') == [{
+        'status': 'R100', 'path': 'g', 'old_path': None, 'added': 0, 'deleted': 0}]
+
+
 def test_lanes_shared_parent_not_stolen():
     # Two children of P listed before P: second child must not steal lane 0
     # (the first child's) for P, or P would appear under the second child's branch.
