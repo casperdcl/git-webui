@@ -756,7 +756,9 @@ function openRefMenu(x, y, name, kind, isHead) {  // gitk head menu: branch ops 
   const m = $('menu');
   const item = (label, disabled = false) => `<div ${disabled ? 'aria-disabled=true' : ''}>${esc(label)}</div>`;
   const acts = kind === 'branch' ? ['Check out this branch', 'Rename this branch', 'Remove this branch', 'Copy branch name']
-    : kind === 'remote' ? ['Copy branch name'] : ['Delete this tag', 'Copy tag name'];
+    : kind === 'remote' ? ['Copy branch name']
+    : kind === 'stash' ? ['Apply this stash', 'Pop this stash', 'Drop this stash']
+    : ['Delete this tag', 'Copy tag name'];
   m.innerHTML = acts.map((a, i) => item(a, kind === 'branch' && isHead && i !== 3)).join('');
   m.hidden = false; m.style.left = Math.min(x, innerWidth - 240) + 'px'; m.style.top = Math.min(y, innerHeight - 200) + 'px';
   m.querySelectorAll('div').forEach((el, i) => el.onclick = () => { m.hidden = true;
@@ -766,6 +768,9 @@ function openRefMenu(x, y, name, kind, isHead) {  // gitk head menu: branch ops 
       case 'Rename this branch': { const n = prompt(`Rename branch ${name} to:`, name); if (n) doAction({action: 'rename-branch', name, new: n}); break; }
       case 'Remove this branch': if (confirm(`Remove branch ${name}?`)) doAction({action: 'delete-branch', name}); break;
       case 'Delete this tag': if (confirm(`Delete tag ${name}?`)) doAction({action: 'delete-tag', name}); break;
+      case 'Apply this stash': doAction({action: 'stash-apply', name}); break;
+      case 'Pop this stash': if (confirm(`Pop stash ${name}?`)) doAction({action: 'stash-pop', name}); break;
+      case 'Drop this stash': if (confirm(`Drop stash ${name}?`)) doAction({action: 'stash-drop', name}); break;
       default: navigator.clipboard.writeText(name); $('status').textContent = 'Copied ' + name; break;
     }});
 }
@@ -1115,6 +1120,19 @@ def main():
                     return
                 try:
                     self.send_json({'ok': True, 'diff': range_diff(repo, a, b)})
+                except RuntimeError as e:
+                    self.send_json({'ok': False, 'error': str(e)})
+                return
+            if action in ('stash-apply', 'stash-pop', 'stash-drop'):
+                if not re.fullmatch(r'stash@\{\d+\}', body.get('name', '')):
+                    self.send_json({'ok': False, 'error': f'invalid stash: {body.get("name")!r}'},
+                                   400)
+                    return
+                try:
+                    run_git(repo, 'stash',
+                            {'stash-apply': 'apply', 'stash-pop': 'pop',
+                             'stash-drop': 'drop'}[action], body['name'])
+                    self.send_json({'ok': True, 'message': f'{action} done'})
                 except RuntimeError as e:
                     self.send_json({'ok': False, 'error': str(e)})
                 return

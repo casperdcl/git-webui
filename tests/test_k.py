@@ -214,6 +214,35 @@ def test_renderdiff_line_numbers(tmp_path):
                                                        html).group(1)}), timeout=5)
 
 
+def test_stash_actions(tmp_path):
+    repo = make_repo(tmp_path)
+    (repo / 'a.txt').write_text('stashed\n', newline='')
+    git(repo, 'stash', 'push', '-q', '-m', 'wip')
+    assert (repo / 'a.txt').read_text() == 'one\nTWO\nthree\n'
+    with serve(repo) as (proc, url):
+        assert 'Apply this stash' in get(url, '/')
+        assert json.loads(
+            post_action(url, {'action': 'stash-apply', 'name': 'stash@{0}'},
+                        token='auto'))['ok'] is True
+        assert (repo / 'a.txt').read_text() == 'stashed\n'  # apply keeps the stash
+        git(repo, 'restore', '.')
+        assert json.loads(
+            post_action(url, {'action': 'stash-pop', 'name': 'stash@{0}'},
+                        token='auto'))['ok'] is True
+        assert (repo / 'a.txt').read_text() == 'stashed\n'  # pop applied and dropped it
+        assert subprocess.run(['git', 'stash', 'list'], cwd=repo, capture_output=True,
+                              text=True).stdout == ''
+        with pytest.raises(urllib.error.HTTPError) as excinfo:  # not a stash ref
+            post_action(url, {'action': 'stash-drop', 'name': 'main'}, token='auto')
+        assert excinfo.value.code == 400
+        excinfo.value.close()
+        urllib.request.urlopen(
+            urllib.request.Request(
+                url + '/exit', data=b'', method='POST', headers={
+                    'X-Gitwebui-Token': re.search(r"const TOKEN = '([^']+)'",
+                                                  get(url, '/')).group(1)}), timeout=5)
+
+
 def test_history(tmp_path):
     repo = make_repo(tmp_path)
     git(repo, 'mv', 'a.txt', 'renamed.txt')
