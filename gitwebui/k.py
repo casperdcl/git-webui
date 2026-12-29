@@ -146,20 +146,35 @@ def _valid_revs(repo, revs):
     return True
 
 
+def _parse_commits(raw):
+    commits = []
+    for line in raw.splitlines():
+        parts = line.split('\x1f')
+        if len(parts) == 5:
+            commits.append({
+                'hash': parts[0], 'parents': parts[1].split() if parts[1] else [],
+                'author': parts[2], 'date': parts[3], 'subject': parts[4]})
+    return commits
+
+
 def _list_commits(repo, limit=None, git_args=(), pseudo=True, revs=()):
     raw = run_git(repo, 'log', *(revs or ['--all']), '--topo-order',
                   *(['-n', str(limit)] if limit else []), '--date=iso-strict',
                   '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s', *git_args)
-    commits = []
-    for line in raw.splitlines():
-        parts = line.split('\x1f')
-        if len(parts) != 5:
-            continue
-        commits.append({
-            'hash': parts[0], 'parents': parts[1].split() if parts[1] else [], 'author': parts[2],
-            'date': parts[3], 'subject': parts[4]})
+    return _finalize(repo,
+                     ([p for kind in PSEUDO if (p := _pseudo(repo, kind))] if pseudo else []) +
+                     _parse_commits(raw))
+
+
+def list_history(repo, path):
+    """Commits touching `path`, following renames (--follow)."""
+    if Path(path).is_absolute() or '..' in Path(path).parts:
+        raise ValueError(f'invalid path: {path!r}')
     return _finalize(
-        repo, ([p for kind in PSEUDO if (p := _pseudo(repo, kind))] if pseudo else []) + commits)
+        repo,
+        _parse_commits(
+            run_git(repo, 'log', '--topo-order', '--follow', '--date=iso-strict',
+                    '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s', '--', path)))
 
 
 def list_commits(repo, limit=None, q='', scope='all', ci=True, revs=()):
@@ -493,7 +508,7 @@ const $ = id => document.getElementById(id);
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const short = h => h.slice(0, 7);
 const PSEUDO_JS = {STAGED: 1, UNSTAGED: 1};
-let commits = [], byHash = {}, children = {}, branches = [], selected = __SELECT__, detail = null, currentFile = null, diffEditor = null, monacoReady = null;
+let commits = [], byHash = {}, children = {}, branches = [], selected = __SELECT__, historyPath = __HISTORY__, detail = null, currentFile = null, diffEditor = null, monacoReady = null;
 const opts = {context: 3, ignore: false, word: false, inter: 0,
   minimap: false, sticky: false};
 const saveSettings = async () => {
@@ -646,7 +661,8 @@ async function select(hash, loc = null) {
   $('files').innerHTML = d.files.map((f, i) => `<li data-i="${i}">
     <span class="st st-${f.status}">${f.status}</span> ${esc(f.old_path ? f.old_path + ' → ' : '')}${esc(f.path)}
     <span style="opacity:.7">+${f.added} −${f.deleted}</span></li>`).join('');
-  for (const li of $('files').children) li.onclick = () => openFile(+li.dataset.i);
+  for (const li of $('files').children) { li.onclick = () => openFile(+li.dataset.i);
+    li.oncontextmenu = e => { e.preventDefault(); openFileMenu(e.clientX, e.clientY, detail.files[+li.dataset.i].path); }; }
   if (loc) {  // 'Show source': show the blamed commit's unified diff and scroll to the blamed line
     for (const li of $('files').children) li.classList.toggle('sel', d.files[+li.dataset.i].path === loc.path);
     await showFullDiff();
@@ -754,9 +770,15 @@ function openRefMenu(x, y, name, kind, isHead) {  // gitk head menu: branch ops 
     }});
 }
 let search = {q: '', scope: 'all', ci: true};
+function openFileMenu(x, y, path) {  // 'Show history of this file' -> --follow list
+  const m = $('menu');
+  m.innerHTML = '<div>Show history of this file</div>';
+  m.hidden = false; m.style.left = Math.min(x, innerWidth - 240) + 'px'; m.style.top = Math.min(y, innerHeight - 100) + 'px';
+  m.querySelector('div').onclick = () => { m.hidden = true; historyPath = path; refresh(); }; }
 async function refresh() {
   const p = new URLSearchParams(search);
-  const res = await fetch('/commits' + (search.q ? '?' + p : ''));
+  if (historyPath) p.set('path', historyPath);
+  const res = await fetch('/commits' + ((search.q || historyPath) ? '?' + p : ''));
   if (!res.ok) { $('status').textContent = 'Invalid search'; return; }
   commits = await res.json(); byHash = Object.fromEntries(commits.map(c => [c.hash, c]));
   $('search-count').textContent = search.q ? `${commits.length} match${commits.length === 1 ? '' : 'es'}` : '';
@@ -764,7 +786,7 @@ async function refresh() {
   if (selected in byHash) select(selected);
   else if (commits.length) select(commits[0].hash);
   else { selected = null; $('chead').textContent = ''; $('files').innerHTML = ''; $('diff').textContent = ''; } }
-const applySearch = () => { search = {q: $('search-q').value, scope: $('search-scope').value, ci: $('search-ci').checked}; refresh(); };
+const applySearch = () => { historyPath = null; search = {q: $('search-q').value, scope: $('search-scope').value, ci: $('search-ci').checked}; refresh(); };
 function moveSelection(delta, wrap = false) {
   if (!commits.length) return;
   const cur = commits.findIndex(c => c.hash === selected);
@@ -907,11 +929,20 @@ def main():
                 self.wfile.write(
                     HTML.replace('__TOKEN__',
                                  token).replace('__SELECT__', json.dumps(initial_select)).replace(
-                                     '__MONACO_SRC__',
-                                     monaco_src).replace('__MONACO_PATH__', monaco_path).encode())
+                                     '__HISTORY__',
+                                     json.dumps(pathspec[0] if pathspec else None)).replace(
+                                         '__MONACO_SRC__',
+                                         monaco_src).replace('__MONACO_PATH__',
+                                                             monaco_path).encode())
             elif path == '/settings':
                 self.send_json(load_settings('gitwebui-k'))
             elif path == '/commits':
+                if 'path' in query:
+                    try:
+                        self.send_json(list_history(repo, query['path'][0]))
+                    except (RuntimeError, ValueError) as e:
+                        self.send_text(str(e), 400)
+                    return
                 try:
                     self.send_json(
                         list_commits(repo, q=query.get('q', [''])[0],

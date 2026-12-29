@@ -214,6 +214,28 @@ def test_renderdiff_line_numbers(tmp_path):
                                                        html).group(1)}), timeout=5)
 
 
+def test_history(tmp_path):
+    repo = make_repo(tmp_path)
+    git(repo, 'mv', 'a.txt', 'renamed.txt')
+    git(repo, 'commit', '-q', '-m', 'rename a.txt')
+    assert {c['subject']
+            for c in wk.list_history(repo, 'renamed.txt')
+            } >= {'root', 'main commit', 'rename a.txt'}
+    assert 'side commit' not in {c['subject'] for c in wk.list_history(repo, 'renamed.txt')}
+    with pytest.raises(ValueError):
+        wk.list_history(repo, '../a.txt')
+    with serve(repo) as (proc, url):
+        assert 'Show history of this file' in get(url, '/')
+        assert {c['subject']
+                for c in json.loads(get(url, '/commits?path=a.txt'))
+                } == {'root', 'main commit', 'rename a.txt'}
+        urllib.request.urlopen(
+            urllib.request.Request(
+                url + '/exit', data=b'', method='POST', headers={
+                    'X-Gitwebui-Token': re.search(r"const TOKEN = '([^']+)'",
+                                                  get(url, '/')).group(1)}), timeout=5)
+
+
 def test_blame(tmp_path):
     repo = make_repo(tmp_path)
     root = subprocess.run(['git', 'rev-parse', 'HEAD~3'], cwd=repo, capture_output=True,
