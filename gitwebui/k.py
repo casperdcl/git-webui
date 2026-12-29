@@ -1,7 +1,7 @@
 """Browser-based web UI port of gitk.
 
 Usage:
-  git-webui-k [REPO] [--limit N]   # REPO defaults to '.', --limit defaults to 200
+  git-webui-k [REPO]   # REPO defaults to '.'; like gitk, no commit limit
 """
 import argparse
 import base64
@@ -137,9 +137,9 @@ def _finalize(repo, commits, labels=None):
     return [{'width': width, **c, **g} for c, g in zip(commits, graph)]
 
 
-def _list_commits(repo, limit, git_args=(), pseudo=True):
-    raw = run_git(repo, 'log', '--all', '--topo-order', '-n', str(limit), '--date=iso-strict',
-                  '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s', *git_args)
+def _list_commits(repo, limit=None, git_args=(), pseudo=True):
+    raw = run_git(repo, 'log', '--all', '--topo-order', *(['-n', str(limit)] if limit else []),
+                  '--date=iso-strict', '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s', *git_args)
     commits = []
     for line in raw.splitlines():
         parts = line.split('\x1f')
@@ -152,8 +152,8 @@ def _list_commits(repo, limit, git_args=(), pseudo=True):
         repo, ([p for kind in PSEUDO if (p := _pseudo(repo, kind))] if pseudo else []) + commits)
 
 
-def list_commits(repo, limit=200, q='', scope='all', ci=True):
-    """Commits matching regex q in scope; q='' lists the latest limit (gitk search)."""
+def list_commits(repo, limit=None, q='', scope='all', ci=True):
+    """Commits matching regex q in scope; q='' lists all commits (gitk search)."""
     if not q:
         return _list_commits(repo, limit)
     if scope not in SEARCH_SCOPES:
@@ -178,13 +178,17 @@ def list_commits(repo, limit=200, q='', scope='all', ci=True):
                 commits.append({
                     'hash': parts[0], 'parents': parts[1].split() if parts[1] else [],
                     'author': parts[2], 'date': parts[3], 'subject': parts[4]})
-        return _finalize(repo, commits, labels)[:limit]
-    if scope == 'path':  # no git regex on filenames: fetch --name-only once, filter in Python (-m: merges have no diff by default)
+                if limit and len(commits) >= limit:
+                    break
+        return _finalize(repo, commits, labels)
+    if scope == 'path':  # no git regex on filenames; fetch --name-only once
         commits, paths = [], []
         for line in run_git(repo, 'log', '--all', '--topo-order', '-m', '--date=iso-strict',
                             '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s',
                             '--name-only').splitlines():
             if '\x1f' in line:
+                if limit and sum(1 for ps in paths if any(rx.search(p) for p in ps)) >= limit:
+                    break
                 parts = line.split('\x1f')
                 if len(parts) == 5:
                     commits.append({
@@ -194,9 +198,8 @@ def list_commits(repo, limit=200, q='', scope='all', ci=True):
             elif line and paths:
                 paths[-1].append(line)
         return _finalize(repo,
-                         [c for c, ps in zip(commits, paths) if any(rx.search(p)
-                                                                    for p in ps)])[:limit]
-    # message/author/committer/all: Python regex on one body fetch (--grep etc. are BRE, not Python re)
+                         [c for c, ps in zip(commits, paths) if any(rx.search(p) for p in ps)])
+    # re (not BRE) on one body fetch
     raw = run_git(repo, 'log', '--all', '--topo-order', '--date=iso-strict',
                   '--pretty=format:%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%cn%x1f%ce%x1f%B%x1e')
     labels = _ref_labels(repo)
@@ -221,7 +224,7 @@ def list_commits(repo, limit=200, q='', scope='all', ci=True):
                 'hash': parts[0], 'parents': parts[1].split() if parts[1] else [],
                 'author': parts[2], 'date': parts[4],
                 'subject': parts[7].splitlines()[0] if parts[7] else ''})
-            if len(commits) >= limit:
+            if limit and len(commits) >= limit:
                 break
     return _finalize(repo, commits, labels)
 
@@ -520,12 +523,12 @@ function graphSVG(cs) {  // one SVG for all rows: edges connect continuously bet
         s += `<path d="M ${X(i)} ${y0} C ${X(i)} ${y0 + 6}, ${X(c.lane)} ${y0 + Y - 6}, ${X(c.lane)} ${y0 + Y}" fill="none" stroke="${col(i)}" opacity=".7"/>`;
       else
         s += `<line x1="${X(i)}" y1="${y0}" x2="${X(i)}" y2="${h === c.hash ? y0 + Y : y0 + H}" stroke="${col(i)}" opacity=".7"/>`;
-      if (ri === cs.length - 1 && h && !shown.has(h))  // lane dangles past --limit: down arrow
+      if (ri === cs.length - 1 && h && !shown.has(h))  // lane dangles past the list: down arrow
         s += `<polygon points="${X(i)},${y0 + H} ${X(i) - 3.5},${y0 + H - 7} ${X(i) + 3.5},${y0 + H - 7}" fill="${col(i)}"/>`;
       if (ri === 0 && h && !shown.has(h))  // lane enters from above the view: up arrow
         s += `<polygon points="${X(i)},${y0} ${X(i) - 3.5},${y0 + 7} ${X(i) + 3.5},${y0 + 7}" fill="${col(i)}"/>`; });
     c.parents.forEach((p, j) => { const k = c.parent_lanes[j];
-      if (!shown.has(p)) {  // parent beyond --limit: vertical arrow down the lane, gitk-style
+      if (!shown.has(p)) {  // parent beyond the list: vertical arrow down the lane, gitk-style
         s += k === c.lane ? `<line x1="${X(k)}" y1="${y0 + Y}" x2="${X(k)}" y2="${y0 + H}" stroke="#888"/>`
           : `<path d="M ${X(c.lane)} ${y0 + Y} C ${X(c.lane)} ${y0 + H}, ${X(k)} ${y0 + H - 6}, ${X(k)} ${y0 + H}" fill="none" stroke="#888"/>`;
         s += `<polygon points="${X(k)},${y0 + H} ${X(k) - 3.5},${y0 + H - 7} ${X(k) + 3.5},${y0 + H - 7}" fill="#888"/>`; }
@@ -737,9 +740,7 @@ setInterval(() => fetch('/ping'), 2000); // server exits once the tab closes
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('repo', nargs='?', default='.')
-    parser.add_argument('--limit', type=int, default=200)
     args = parser.parse_args()
-    args.limit = max(1, args.limit)
     repo = Path(args.repo).resolve()
     try:  # prefer core.worktree if possible
         worktree = Path(run_git(repo, 'rev-parse', '--show-toplevel').strip()).resolve()
@@ -798,10 +799,9 @@ def main():
             elif path == '/commits':
                 try:
                     self.send_json(
-                        list_commits(repo, args.limit,
-                                     query.get('q', [''])[0],
-                                     query.get('scope', ['all'])[0],
-                                     query.get('ci', ['1'])[0] != '0'))
+                        list_commits(repo, q=query.get('q', [''])[0],
+                                     scope=query.get('scope', ['all'])[0],
+                                     ci=query.get('ci', ['1'])[0] != '0'))
                 except ValueError as e:
                     self.send_text(str(e), 400)
                     return
@@ -1008,7 +1008,7 @@ def main():
 
     server = bind_server(Handler)
     url = f'http://127.0.0.1:{server.server_address[1]}/'
-    print(f'git-webui-k: {repo} — {args.limit} commits at {url}', flush=True)
+    print(f'git-webui-k: {repo} at {url}', flush=True)
     opener = next((w for n in ('termux-open', 'xdg-open', 'open') if (w := shutil.which(n))), None)
     if opener and not os.environ.get('GITWEBUI_NO_BROWSER'):
         subprocess.Popen([opener, url], stdout=subprocess.DEVNULL,

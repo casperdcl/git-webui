@@ -10,11 +10,10 @@ Browser-based tools (intended for termux, but also works on linux/mac/win).
 Web UI port of [`gitk`](https://git-scm.com/docs/gitk).
 
 ```sh
-git k [<repo>] [--limit <num commits>]
+git k [<repo>] [<rev1>..<rev2>] [--select-commit <rev>] [-- <path>...]
 ```
 
 - repo: default `.`
-- limit: default `200`
 
 Has some extra features:
 
