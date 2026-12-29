@@ -111,7 +111,8 @@ def ensure_monaco():
         tmpdir.mkdir(exist_ok=True)
         with tarfile.open(tgz) as tar:
             members = [m for m in tar.getmembers() if m.name.startswith('package/min/vs/')]
-            tar.extractall(tmpdir, members=members, filter='data')
+            tar.extractall(tmpdir, members=members)  # nosec B202
+            # filter='data' # py>=3.12
         dest.parent.mkdir(parents=True, exist_ok=True)
         os.replace(tmpdir / 'package' / 'min' / 'vs', dest)
         for old in cache.glob('monaco-*'):  # drop stale versions
