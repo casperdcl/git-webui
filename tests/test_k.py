@@ -361,6 +361,10 @@ def test_search(tmp_path):
             get(url, '/commits?q=%28')
         assert excinfo.value.code == 400
         excinfo.value.close()
+        with pytest.raises(urllib.error.HTTPError) as excinfo:  # Python-valid, git -G rejects
+            get(url, '/commits?q=%28%3Fi%29hello&scope=diff')
+        assert excinfo.value.code == 400
+        excinfo.value.close()
         urllib.request.urlopen(
             urllib.request.Request(
                 url + '/exit', data=b'', method='POST', headers={

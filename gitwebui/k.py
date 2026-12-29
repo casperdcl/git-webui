@@ -953,7 +953,7 @@ def main():
                         list_commits(repo, q=query.get('q', [''])[0],
                                      scope=query.get('scope', ['all'])[0],
                                      ci=query.get('ci', ['1'])[0] != '0', revs=revs))
-                except ValueError as e:
+                except (RuntimeError, ValueError) as e:
                     self.send_text(str(e), 400)
                     return
             elif path.startswith('/branches/'):
