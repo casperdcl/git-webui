@@ -188,6 +188,74 @@ def test_endpoints(tmp_path):
                                                   get(url, '/')).group(1)}), timeout=5)
 
 
+@pytest.mark.skipif(not shutil.which('node'), reason='node not available')
+def test_renderdiff_line_numbers(tmp_path):
+    repo = make_repo(tmp_path)
+    with serve(repo) as (proc, url):
+        html = get(url, '/')
+        script = re.findall(r'<script>(.*?)</script>', html, re.S)[-1]
+        js = tmp_path / 'renderdiff.js'
+        js.write_text(
+            "const _el = {innerHTML: ''}; const $ = id => _el;"
+            " const esc = s => s; const ansiToHtml = s => s;\n" +
+            script[script.index('function renderDiff'):script.index('const PALETTE')] +
+            "renderDiff('diff --git a/a.txt b/a.txt\\nindex 0000000..1111111 100644\\n"
+            "--- a/a.txt\\n+++ b/a.txt\\n@@ -1,3 +1,3 @@\\n one\\n-two\\n+TWO\\n three');" +
+            "console.log($('diff').innerHTML);", newline='')
+        out = subprocess.run(['node', str(js)], capture_output=True, text=True)
+        assert out.returncode == 0, out.stderr
+        assert 'data-old="1" data-new="1"' in out.stdout  # context line
+        assert 'data-old="2"' in out.stdout and 'data-new="2"' in out.stdout  # -two / +TWO
+        assert 'data-path="a.txt"' in out.stdout
+        urllib.request.urlopen(
+            urllib.request.Request(
+                url + '/exit', data=b'', method='POST',
+                headers={'X-Gitwebui-Token': re.search(r"const TOKEN = '([^']+)'",
+                                                       html).group(1)}), timeout=5)
+
+
+def test_blame(tmp_path):
+    repo = make_repo(tmp_path)
+    root = subprocess.run(['git', 'rev-parse', 'HEAD~3'], cwd=repo, capture_output=True,
+                          text=True).stdout.strip()
+    main = subprocess.run(['git', 'rev-parse', 'HEAD~2'], cwd=repo, capture_output=True,
+                          text=True).stdout.strip()
+    info = wk.blame_line(repo, main, 'a.txt', 2)  # 'TWO' line, touched by main commit
+    assert info['hash'] == main and info['author'] == 'A U Thor' and info[
+        'summary'] == 'main commit'
+    assert info[
+        'final_line'] == 2 and info['filename'] == 'a.txt'  # line as it sits in the blamed commit
+    assert wk.blame_line(repo, main, 'a.txt', 1)['hash'] == root  # untouched line blames root
+    with pytest.raises(RuntimeError):
+        wk.blame_line(repo, main, 'a.txt', 999)
+    with pytest.raises(ValueError):
+        wk.blame_line(repo, main, '../a.txt', 1)
+    with serve(repo) as (proc, url):
+        page = get(url, '/')
+        assert 'Show source' in page and '/blame/' in page and 'getLineChanges' in page
+        assert 'blame-line' not in page and 'blame-parent' not in page
+        assert 'blame-removed' not in page
+        assert 'data-old' in page and 'data-new' in page  # unified diff carries line numbers
+        assert "'old' in span.dataset" in page  # dataset keys drop the data- prefix
+        assert "contextMenuGroupId: 'navigation'" in page and '_sourceBound' not in page
+        assert "scrollIntoView({block: 'center'})" in page  # scrolls to the blamed line
+        assert 'revealLineInCenter' not in page  # no Monaco open on 'Show source'
+        assert json.loads(get(url, f'/blame/{main}/a.txt?line=2'))['hash'] == main
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            get(url, f'/blame/{main}/a.txt?line=0')
+        assert excinfo.value.code == 400
+        excinfo.value.close()
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            get(url, '/blame/deadbeef/a.txt?line=1')
+        assert excinfo.value.code == 400
+        excinfo.value.close()
+        urllib.request.urlopen(
+            urllib.request.Request(
+                url + '/exit', data=b'', method='POST', headers={
+                    'X-Gitwebui-Token': re.search(r"const TOKEN = '([^']+)'",
+                                                  get(url, '/')).group(1)}), timeout=5)
+
+
 def test_search(tmp_path):
     repo = make_repo(tmp_path)
     assert [c['subject']

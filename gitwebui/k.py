@@ -415,6 +415,27 @@ def file_blob(repo, rev, path, side='commit', worktree=None):
     return res.stdout if res.returncode == 0 else None
 
 
+def blame_line(repo, rev, path, line):
+    """Who last touched line `line` of `path` at `rev` (git blame --porcelain -L n,+1)."""
+    if Path(path).is_absolute() or '..' in Path(path).parts:
+        raise ValueError(f'invalid path: {path!r}')
+    lines = run_git(repo, 'blame', '--porcelain', f'-L{line},+1', rev, '--', path).splitlines()
+    if not lines:
+        raise RuntimeError(f'no blame for {path}:{line}')
+    parts = lines[0].split()
+    info = {
+        'hash': parts[0], 'line': line, 'final_line': int(parts[2]) if len(parts) > 2 else line}
+    for line in lines[1:]:
+        if line.startswith('\t'):
+            break
+        key, _, val = line.partition(' ')
+        if key in ('author', 'author-mail', 'summary', 'filename'):
+            info[key] = val
+        elif key == 'author-time':
+            info['time'] = int(val)
+    return info
+
+
 def is_binary(data):
     return b'\x00' in data
 
@@ -472,7 +493,7 @@ const $ = id => document.getElementById(id);
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const short = h => h.slice(0, 7);
 const PSEUDO_JS = {STAGED: 1, UNSTAGED: 1};
-let commits = [], byHash = {}, children = {}, branches = [], selected = __SELECT__, detail = null, diffEditor = null, monacoReady = null;
+let commits = [], byHash = {}, children = {}, branches = [], selected = __SELECT__, detail = null, currentFile = null, diffEditor = null, monacoReady = null;
 const opts = {context: 3, ignore: false, word: false, inter: 0,
   minimap: false, sticky: false};
 const saveSettings = async () => {
@@ -514,10 +535,43 @@ function renderDiff(text) {
     : l.startsWith('-') && !hdr(l) ? 'del'
     : l.startsWith('@@') ? 'hunk'
     : l.startsWith('diff --git') ? 'head' : l.startsWith('index ') || hdr(l) ? 'meta' : '';
-  // word-diff ANSI-wraps headers: classify on the stripped line; drop ---/+++ (dup of diff --git)
-  $('diff').innerHTML = text.split('\\n').filter(l => !hdr(l.replace(/\\x1b\\[[0-9;]*m/g, ''))).map(l => `<span class="${cls(l.replace(/\\x1b\\[[0-9;]*m/g, ''))}">`
-    + (l.includes('\x1b') ? ansiToHtml(l) : esc(l)) + '</span>').join('\\n');
+  // word-diff ANSI-wraps headers: classify on the stripped line; drop ---/+++ (dup of diff --git).
+  // Track old/new line numbers from @@ headers so right-click can blame the exact line.
+  let oldLine = 0, newLine = 0, path = null;
+  $('diff').innerHTML = text.split('\\n').filter(l => !hdr(l.replace(/\\x1b\\[[0-9;]*m/g, ''))).map(l => {
+    const clean = l.replace(/\\x1b\\[[0-9;]*m/g, '');
+    let attrs = '';
+    const dm = clean.match(/^diff --git a\\/(.+) b\\/(.+)$/);
+    if (dm) path = dm[2];
+    else { const hm = clean.match(/^@@ -(\\d+)(?:,\\d+)? \\+(\\d+)(?:,\\d+)? @@/);
+      if (hm) { oldLine = +hm[1]; newLine = +hm[2]; }
+      else if (clean.startsWith('+')) attrs = ` data-new="${newLine++}" data-path="${esc(path || '')}"`;
+      else if (clean.startsWith('-')) attrs = ` data-old="${oldLine++}" data-path="${esc(path || '')}"`;
+      else if (clean.startsWith(' ') && oldLine && newLine) attrs = ` data-old="${oldLine++}" data-new="${newLine++}" data-path="${esc(path || '')}"`; }
+    return `<span class="${cls(clean)}"${attrs}>` + (l.includes('\\x1b') ? ansiToHtml(l) : esc(l)) + '</span>'; }).join('\\n');
 }
+// One right-click entry in both diff views: jump to the commit row that added the line
+// (for a removed line, blame the parent at its old line number).
+async function showSource(base, line, path) {  // jump to the commit row that added the line, then open it there
+  if (!base || base in PSEUDO_JS) { $('status').textContent = 'No source to show'; return; }
+  const r = await fetch(`/blame/${base}/${encodeURIComponent(path)}?line=${line}`);
+  if (!r.ok) { $('status').textContent = 'Blame failed'; return; }
+  const binfo = await r.json();
+  $('status').textContent = `${binfo.author} ${binfo.summary} (${short(binfo.hash)})`;
+  select(binfo.hash, {path: binfo.filename || path, line: binfo.final_line || binfo.line}); }
+function openSourceMenu(x, y, base, line, path) {  // unified diff only: Monaco gets a native context-menu action instead
+  const m = $('menu');
+  m.innerHTML = '<div>Show source</div>';
+  m.hidden = false; m.style.left = Math.min(x, innerWidth - 240) + 'px'; m.style.top = Math.min(y, innerHeight - 100) + 'px';
+  m.querySelector('div').onclick = () => { m.hidden = true; showSource(base, line, path); };
+}
+$('diff').oncontextmenu = e => {  // unified diff: resolve the clicked span's side from its data attrs (dataset keys: old/new/path)
+  const span = e.target.closest('span[data-path]');
+  if (!span || !('old' in span.dataset || 'new' in span.dataset)) return;
+  e.preventDefault();
+  const isAdd = 'new' in span.dataset && !('old' in span.dataset);
+  openSourceMenu(e.clientX, e.clientY, isAdd ? selected : detail?.parents[0],
+    +(isAdd ? span.dataset.new : span.dataset.old), span.dataset.path); };
 const PALETTE = ['#e06c75', '#61afef', '#98c379', '#e5c07b', '#c678dd', '#56b6c2', '#d19a66', '#abb2bf'];
 function graphSVG(cs) {  // one SVG for all rows: edges connect continuously between nodes
   const H = 24, Y = 12, X = i => 4 + i * 7;
@@ -576,7 +630,7 @@ function renderCommits() {
       el.oncontextmenu = e => { e.preventDefault(); e.stopPropagation();
         openRefMenu(e.clientX, e.clientY, el.dataset.ref, el.dataset.kind, !!el.dataset.head); }; }
 }
-async function select(hash, keepDiffOpts = true) {
+async function select(hash, loc = null) {
   selected = hash; renderCommits();
   detail = await getJSON('/commit/' + hash);
   const d = detail;
@@ -593,7 +647,12 @@ async function select(hash, keepDiffOpts = true) {
     <span class="st st-${f.status}">${f.status}</span> ${esc(f.old_path ? f.old_path + ' → ' : '')}${esc(f.path)}
     <span style="opacity:.7">+${f.added} −${f.deleted}</span></li>`).join('');
   for (const li of $('files').children) li.onclick = () => openFile(+li.dataset.i);
-  showFullDiff();
+  if (loc) {  // 'Show source': show the blamed commit's unified diff and scroll to the blamed line
+    for (const li of $('files').children) li.classList.toggle('sel', d.files[+li.dataset.i].path === loc.path);
+    await showFullDiff();
+    [...$('diff').querySelectorAll('span[data-new]')].find(sp => sp.dataset.path === loc.path && +sp.dataset.new === loc.line)
+      ?.scrollIntoView({block: 'center'});
+  } else showFullDiff();
 }
 function setMode(monaco) {  // grey out options that only apply to the other pane
   for (const id of ['opt-minimap', 'opt-sticky']) $(id).disabled = !monaco;
@@ -606,7 +665,7 @@ async function showFullDiff() {
   renderDiff(await (await fetch(`/diff/${selected}?${q}`)).text());
 }
 async function openFile(i) {
-  const f = detail.files[i]; if (!f) return;
+  const f = detail.files[i]; if (!f) return; currentFile = f;
   setMode(true);
   for (const li of $('files').children) li.classList.toggle('sel', +li.dataset.i === i);
   const ext = f.path.slice(f.path.lastIndexOf('.')).toLowerCase();
@@ -642,7 +701,21 @@ async function openFile(i) {
     modified: monaco.editor.createModel(current, lang)});
   const editable = selected === 'UNSTAGED';  // worktree side only; index side stays read-only
   diffEditor.getModifiedEditor().updateOptions({readOnly: !editable});
-  const old = $('save-file'); if (old) old.remove();
+  for (const id of ['save-file']) { const old = $(id); if (old) old.remove(); }
+  if (!diffEditor._sourceAction) {  // 'Show source' as a native Monaco context-menu action (a DOM
+    diffEditor._sourceAction = true;  // contextmenu listener never fires: Monaco intercepts it).
+    const addSource = (editor, side) => editor.addAction({id: 'show-source', label: 'Show source',
+      contextMenuGroupId: 'navigation',
+      run: () => {  // removed lines are unselectable in the inline diff, so detect a pure
+        const pos = editor.getPosition(); if (!pos) return;  // deletion anchored at the cursor
+        if (side === 'modified') {  // (getLineChanges() encodes an empty range as end 0,
+          const del = (diffEditor.getLineChanges() || []).find(ch =>  // start = line before the insertion point)
+            ch.modifiedEndLineNumber === 0 && ch.modifiedStartLineNumber + 1 === pos.lineNumber);
+          showSource(del ? detail.parents[0] : selected,
+            del ? del.originalStartLineNumber : pos.lineNumber, currentFile.path);
+        } else showSource(detail.parents[0], pos.lineNumber, currentFile.path); }});
+    addSource(diffEditor.getModifiedEditor(), 'modified');
+    addSource(diffEditor.getOriginalEditor(), 'original'); }
   if (editable) { const b = document.createElement('button'); b.id = 'save-file'; b.textContent = 'Save file';
     b.onclick = async () => { const res = await fetch('/save-file', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
         'Content-Type': 'application/json'}, body: JSON.stringify({rev: selected, path: f.path, content: diffEditor.getModifiedEditor().getValue()})});
@@ -900,6 +973,21 @@ def main():
                 try:
                     parents = run_git(repo, 'rev-list', '--parents', '-n', '1', rev).split()[1:]
                     self.send_text(commit_diff(repo, rev, parents, query))
+                except RuntimeError as e:
+                    self.send_text(str(e), 500)
+            elif path.startswith('/blame/'):
+                rev, _, rel = path[7:].partition('/')
+                rev = unquote(rev)
+                if not verify_rev(repo, rev):
+                    self.send_text('unknown commit', 400)
+                    return
+                try:
+                    line = int(query.get('line', ['1'])[0])
+                    if line < 1:
+                        raise ValueError('line must be >= 1')
+                    self.send_json(blame_line(repo, rev, unquote(rel), line))
+                except ValueError as e:
+                    self.send_text(str(e), 400)
                 except RuntimeError as e:
                     self.send_text(str(e), 500)
             elif path.startswith('/file/'):
