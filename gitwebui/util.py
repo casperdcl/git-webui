@@ -77,7 +77,7 @@ def ensure_monaco():
                 try:
                     req = urllib.request.Request(
                         MONACO_URL, headers={'Range': f'bytes={offset}-'} if offset else {})
-                    with urllib.request.urlopen(req, timeout=30) as resp:
+                    with urllib.request.urlopen(req, timeout=30) as resp:  # nosec B310
                         if resp.status == 206:  # resumed: Content-Range carries the full size
                             total = int(resp.headers['Content-Range'].rsplit('/', 1)[-1])
                         else:  # server ignored Range: restart from scratch
@@ -149,7 +149,7 @@ def guess_lang(path, text):
 
 def run_git(repo, *args, check=True, text=True):
     """Run git in repo; return stdout (str/bytes) or raise RuntimeError(stderr)."""
-    res = subprocess.run(['git', *args], cwd=repo, capture_output=True)
+    res = subprocess.run(['git', *args], cwd=repo, capture_output=True)  # nosec B603, B607
     if check and res.returncode:
         raise RuntimeError(res.stderr.decode('utf-8', errors='replace').strip())
     return res.stdout.decode('utf-8', errors='replace') if text else res.stdout

@@ -20,10 +20,10 @@ PNG = bytes.fromhex('89504e470d0a1a0a') + b'\x00\x00\x00\rIHDR'  # enough for /b
 @contextmanager
 def serve(repo):
     proc = subprocess.Popen(
-        [sys.executable, '-m', 'gitwebui.k', str(repo)], stdout=subprocess.PIPE, text=True,
-        env={**os.environ, 'GITWEBUI_NO_BROWSER': '1', 'GIT_AUTHOR_NAME': 'A U Thor',
-             'GIT_AUTHOR_EMAIL': 'a@x', 'GIT_COMMITTER_NAME': 'C O Mitter',
-             'GIT_COMMITTER_EMAIL': 'c@x'})
+        [sys.executable, '-m', 'gitwebui.k', str(repo)], stdout=subprocess.PIPE, text=True, env={
+            **os.environ, 'GITWEBUI_NO_BROWSER': '1', 'GIT_AUTHOR_NAME': 'A U Thor',
+            'GIT_AUTHOR_EMAIL': 'a@x', 'GIT_COMMITTER_NAME': 'C O Mitter',
+            'GIT_COMMITTER_EMAIL': 'c@x'})
     lines = queue.Queue()
     threading.Thread(target=lambda: [lines.put(line) for line in proc.stdout], daemon=True).start()
     url = lines.get(timeout=60).split()[-1]
@@ -180,12 +180,14 @@ def test_save_file_unstaged(tmp_path):
     with serve(repo) as (proc, url):
         token = re.search(r"const TOKEN = '([^']+)'", get(url, '/')).group(1)
         req = urllib.request.Request(
-            url + '/save-file', data=json.dumps({'rev': 'UNSTAGED', 'path': 'a.txt', 'content': 'saved\n'}).encode(),
+            url + '/save-file',
+            data=json.dumps({'rev': 'UNSTAGED', 'path': 'a.txt', 'content': 'saved\n'}).encode(),
             method='POST', headers={'X-Gitwebui-Token': token, 'Content-Type': 'application/json'})
         assert json.loads(urllib.request.urlopen(req, timeout=5).read()) == {'ok': True}
         assert (repo / 'a.txt').read_text() == 'saved\n'
         bad = urllib.request.Request(
-            url + '/save-file', data=json.dumps({'rev': 'STAGED', 'path': 'a.txt', 'content': 'no\n'}).encode(),
+            url + '/save-file',
+            data=json.dumps({'rev': 'STAGED', 'path': 'a.txt', 'content': 'no\n'}).encode(),
             method='POST', headers={'X-Gitwebui-Token': token, 'Content-Type': 'application/json'})
         with pytest.raises(urllib.error.HTTPError) as excinfo:
             urllib.request.urlopen(bad, timeout=5)

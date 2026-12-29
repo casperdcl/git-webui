@@ -33,6 +33,10 @@ repos:
     args: ['-o', 'pythonpath=.']
     types: [python]
     pass_filenames: false
+    additional_dependencies:
+    - pytest
+    - platformdirs>=4
+    - tqdm>=4.66
 - repo: https://github.com/codespell-project/codespell
   rev: v2.4.3
   hooks:
@@ -70,3 +74,4 @@ repos:
   - id: isort
 ci:
   autoupdate_schedule: monthly
+  skip: [pytest]

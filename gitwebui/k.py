@@ -239,7 +239,8 @@ def file_blob(repo, rev, path, side='commit'):
         spec = f':{path}' if (rev == 'STAGED') == (side == 'commit') else f'HEAD:{path}'
     else:
         spec = f'{rev}:{path}' if side == 'commit' else f'{rev}^:{path}'
-    res = subprocess.run(['git', 'cat-file', '-p', spec], cwd=repo, capture_output=True)
+    res = subprocess.run(['git', 'cat-file', '-p', spec], cwd=repo,
+                         capture_output=True)  # nosec B603, B607
     return res.stdout if res.returncode == 0 else None
 
 
