@@ -692,6 +692,20 @@ async function refresh() {
   else if (commits.length) select(commits[0].hash);
   else { selected = null; $('chead').textContent = ''; $('files').innerHTML = ''; $('diff').textContent = ''; } }
 const applySearch = () => { search = {q: $('search-q').value, scope: $('search-scope').value, ci: $('search-ci').checked}; refresh(); };
+function moveSelection(delta, wrap = false) {
+  if (!commits.length) return;
+  const cur = commits.findIndex(c => c.hash === selected);
+  let i = cur < 0 ? (delta > 0 ? 0 : commits.length - 1) : cur + delta;
+  if (wrap) i = (i + commits.length) % commits.length;
+  else i = Math.max(0, Math.min(commits.length - 1, i));
+  if (i !== cur) select(commits[i].hash);
+  document.querySelector(`#rows .row[data-hash="${commits[i].hash}"]`)?.scrollIntoView({block: 'nearest'}); }
+document.addEventListener('keydown', e => {  // ↑/↓ only; arrows inside inputs/Monaco belong to those
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT'
+    || $('monaco').contains(t))) return;
+  e.preventDefault(); moveSelection(e.key === 'ArrowDown' ? 1 : -1); });
 $('search-btn').onclick = applySearch;  // explicit search, not per-keystroke
 $('search-q').onkeydown = e => { if (e.key === 'Enter') applySearch(); };
 async function showTag(name) {  // replace the commit info; no files/diff for a tag

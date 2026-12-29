@@ -230,8 +230,10 @@ def test_search(tmp_path):
         wk.list_commits(repo, q='x', scope='bogus')
     with serve(repo) as (proc, url):
         page = get(url, '/')
-        assert 'id=search-q' in page and 'id=search-up' not in page and 'id=search-down' not in page
-        assert 'id=search-btn' in page and 'searchTimer' not in page  # explicit search, no per-keystroke debounce
+        assert 'id=search-q' in page and 'id=search-up' not in page
+        assert 'id=search-down' not in page  # next/prev land in step 3
+        assert 'ArrowDown' in page and 'moveSelection' in page  # ↑/↓ commit navigation
+        assert 'id=search-btn' in page and 'searchTimer' not in page  # no per-keystroke debounce
         assert [c['subject']
                 for c in json.loads(get(url, '/commits?q=merge&scope=message'))] == ['merge side']
         assert [c['subject'] for c in json.loads(get(url, '/commits?q=main&scope=message&ci=0'))
