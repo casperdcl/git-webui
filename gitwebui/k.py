@@ -433,7 +433,7 @@ input:disabled,select:disabled{opacity:.4}
 <span id=search><input id=search-q placeholder="Search regex" size=18>
 <select id=search-scope><option value=all>Commit</option><option value=message>↳ Message</option><option value=author>↳ Author</option><option value=committer>↳ Committer</option><option value=hash>↳ Hash</option><option value=refname>↳ Refname</option><option value=path>Path</option><option value=diff>diff</option></select>
 <label><input type=checkbox id=search-ci checked> Ignore case</label>
-<span id=search-count></span></span>
+<button id=search-btn>Search</button><span id=search-count></span></span>
 <span id=vbar></span>
 <label>Context <input type=number id=opt-context min=0 max=50 value=3></label>
 <label><input type=checkbox id=opt-ignore> Ignore space</label>
@@ -678,10 +678,9 @@ async function refresh() {
   if (selected in byHash) select(selected);
   else if (commits.length) select(commits[0].hash);
   else { selected = null; $('chead').textContent = ''; $('files').innerHTML = ''; $('diff').textContent = ''; } }
-let searchTimer;
-const applySearch = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => {
-  search = {q: $('search-q').value, scope: $('search-scope').value, ci: $('search-ci').checked}; refresh(); }, 250); };
-$('search-q').oninput = applySearch; $('search-scope').onchange = applySearch; $('search-ci').onchange = applySearch;
+const applySearch = () => { search = {q: $('search-q').value, scope: $('search-scope').value, ci: $('search-ci').checked}; refresh(); };
+$('search-btn').onclick = applySearch;  // explicit search, not per-keystroke
+$('search-q').onkeydown = e => { if (e.key === 'Enter') applySearch(); };
 async function showTag(name) {  // replace the commit info; no files/diff for a tag
   const t = await (await fetch('/tag/' + encodeURIComponent(name))).json();
   $('files').innerHTML = '';
