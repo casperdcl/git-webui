@@ -10,8 +10,9 @@ import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .util import (BaseHandler, ensure_monaco, guess_lang, monaco_urls, read, read_body,
-                   run_server, serve_vs, write_atomic)
+from .util import (EDITOR_OPTS_JS, EXIT_JS, HIDE_UNCHANGED_JS, MONACO_HEAD_JS, SETTINGS_CORE_JS,
+                   THEME_JS, VIEW_CONTROLS_HTML, BaseHandler, ensure_monaco, guess_lang,
+                   monaco_urls, read, read_body, run_server, serve_vs, write_atomic)
 
 HTML = '''<!doctype html><title>git-webui-merge</title><!-- # noqa: E501 -->
 <meta charset=utf-8>
@@ -23,13 +24,7 @@ main h2{margin:0;padding:4px 8px;font-size:12px;background:var(--pane,#eee)}@med
 </style>
 <header><b>git-webui-merge</b>
 <button id=save>Save &amp; Exit</button><button id=exit>Exit without Saving</button>
-<label>View <select id=opt-view><option value=side>Side by side</option><option value=inline>Inline</option></select></label>
-<label><input type=checkbox id=opt-hide> Hide unchanged</label><label>Context <input type=number id=opt-context min=0 max=50 value=3></label>
-<label><input type=checkbox id=opt-wrap> Wrap</label><label><input type=checkbox id=opt-minimap> Minimap</label>
-<label><input type=checkbox id=opt-sticky> Sticky headers</label><label><input type=checkbox id=opt-fold checked> Folding</label>
-<label><input type=checkbox id=opt-brackets checked> Brackets</label>
-<label><input type=checkbox id=opt-lines checked> Linenums</label>
-<label><input type=checkbox id=opt-resize checked> Resize panes</label><button id=save-settings>Save settings</button>
+__VIEW_CONTROLS_HTML__
 <span id=status></span></header>
 <main>
 <div class=row id=merge-panes>
@@ -38,34 +33,16 @@ main h2{margin:0;padding:4px 8px;font-size:12px;background:var(--pane,#eee)}@med
 </div>
 </main>
 <script src="__MONACO_SRC__"></script>
-<script>require.config({paths:{vs:'__MONACO_PATH__'}});
-const TOKEN = '__TOKEN__';
+__MONACO_HEAD_JS__
 require(['vs/editor/editor.main'], async () => {
-  const scheme = window.matchMedia('(prefers-color-scheme: dark)');
-  const applyTheme = () => monaco.editor.setTheme(scheme.matches ? 'vs-dark' : 'vs');
-  applyTheme(); scheme.addEventListener('change', applyTheme);
-  const lang = await (await fetch('/lang')).text();
-  const get = async p => await (await fetch(p)).text();
+__THEME_JS__
 const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false,
     sticky: false, fold: true, brackets: true, lines: true, resize: true};
   const allEditors = [], diffEditors = [];
-  const editorOpts = () => ({automaticLayout: true, wordWrap: opts.wrap ? 'on' : 'off',
-    diffWordWrap: opts.wrap ? 'on' : 'inherit', minimap: {enabled: opts.minimap}, scrollbar: {vertical: opts.minimap ? 'hidden' : 'auto'},
-    stickyScroll: {enabled: opts.sticky}, folding: opts.fold,
-    bracketPairColorization: {enabled: opts.brackets}, lineNumbers: opts.lines ? 'on' : 'off',
-    enableSplitViewResizing: opts.resize, quickSuggestions: {other: false, comments: false, strings: false},
-    suggestions: {showStatusBar: false}});
+__EDITOR_OPTS_JS__
   const saveSettings = async () => { await fetch('/settings', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
     'Content-Type': 'application/json'}, body: JSON.stringify(opts)}); };
-  const BINDINGS = [];
-  const bind = (id, key, parse = v => v) => { const el = document.getElementById(id); BINDINGS.push([el, key]);
-    el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key];
-    el.onchange = () => { opts[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
-      applyOptions(); }; };
-  const syncControls = () => { for (const [el, key] of BINDINGS) {
-      el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key]; }
-    applyOptions(); };
-  fetch('/settings').then(r => r.json()).then(s => { Object.assign(opts, s); syncControls(); }).catch(() => {});
+__SETTINGS_CORE_JS__
   bind('opt-view', 'view'); bind('opt-hide', 'hide'); bind('opt-context', 'context', Number);
   bind('opt-wrap', 'wrap'); bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky');
   bind('opt-fold', 'fold'); bind('opt-brackets', 'brackets'); bind('opt-lines', 'lines');
@@ -79,8 +56,7 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
     const e = monaco.editor.createDiffEditor(document.getElementById(id),
       {originalEditable: false, modifiedEditable: true, ...editorOpts(),
        renderSideBySide: opts.view === 'side', useInlineViewWhenSpaceIsLimited: opts.view === 'inline',
-       hideUnchangedRegions: {enabled: opts.hide, contextLineCount: opts.context,
-         minimumLineCount: 10, revealLineCount: 10}});
+       __HIDE_UNCHANGED_JS__});
     e.setModel({original: monaco.editor.createModel(orig, lang), modified: worktreeModel});
     for (const sub of [e.getOriginalEditor(), e.getModifiedEditor()])
       sub.updateOptions({minimap: {enabled: opts.minimap}, scrollbar: {vertical: opts.minimap ? 'hidden' : 'auto'}, folding: opts.fold,
@@ -91,8 +67,7 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
   const applyOptions = () => {
     for (const e of allEditors) e.updateOptions(editorOpts());
     for (const e of diffEditors) e.updateOptions({renderSideBySide: opts.view === 'side',
-      useInlineViewWhenSpaceIsLimited: opts.view === 'inline', hideUnchangedRegions: {enabled: opts.hide,
-      contextLineCount: opts.context, minimumLineCount: 10, revealLineCount: 10}}); };
+      useInlineViewWhenSpaceIsLimited: opts.view === 'inline', __HIDE_UNCHANGED_JS__}); };
   // Sync scroll across all four sub-editors (each DiffEditor already syncs its own pair).
   let syncing = false;
   const subs = [localDiff, remoteDiff].flatMap(e => [e.getOriginalEditor(), e.getModifiedEditor()]);
@@ -107,8 +82,7 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
       : res.status === 409 ? 'Conflict markers remain — fix and save again' : 'Save failed';
     if (res.ok) setTimeout(() => window.close(), 300); else e.target.disabled = false;
   };
-  document.getElementById('exit').onclick = async () => {
-    await fetch('/exit', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN}}); window.close(); };
+__EXIT_JS__
   setInterval(() => fetch('/ping'), 2000); // server exits once the tab closes
 });</script>'''
 
@@ -210,9 +184,19 @@ def main():
             elif self.path == '/':
                 self.send_page(
                     HTML, {
+                        '__VIEW_CONTROLS_HTML__': VIEW_CONTROLS_HTML,
+                        '__MONACO_HEAD_JS__': MONACO_HEAD_JS, '__THEME_JS__': THEME_JS,
+                        '__EDITOR_OPTS_JS__': EDITOR_OPTS_JS,
+                        '__SETTINGS_CORE_JS__': SETTINGS_CORE_JS,
+                        '__HIDE_UNCHANGED_JS__': HIDE_UNCHANGED_JS, '__EXIT_JS__': EXIT_JS,
                         '__TOKEN__': token, '__MONACO_SRC__': monaco_src,
                         '__MONACO_PATH__': monaco_path, '__FILENAME__': html.escape(
-                            paths['merged'].name)})
+                            paths['merged'].name), '__WORD_WRAP__': "opts.wrap ? 'on' : 'off'",
+                        '__DIFF_WORD_WRAP__': "opts.wrap ? 'on' : 'inherit'",
+                        '__FOLDING__': 'opts.fold', '__BRACKETS__': 'opts.brackets',
+                        '__LINE_NUMBERS__': "opts.lines ? 'on' : 'off'",
+                        '__HIDE_ENABLED__': 'opts.hide', '__EL__': 'document.getElementById(id)',
+                        '__BIND_EXTRA__': '', '__SYNC_EXTRA__': '', '__FETCH_EXTRA__': ''})
             elif self.path.startswith('/file/') and self.path[6:] in texts:
                 self.send_text(texts[self.path[6:]])
             elif (vs := serve_vs(vs_dir, urlparse(self.path).path)):

@@ -13,7 +13,8 @@ import sys
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .util import (BaseHandler, ensure_monaco, guess_lang, monaco_urls, read_json_body, run_git,
+from .util import (EDITOR_OPTS_JS, HIDE_UNCHANGED_JS, MONACO_HEAD_JS, SETTINGS_CORE_JS,
+                   BaseHandler, ensure_monaco, guess_lang, monaco_urls, read_json_body, run_git,
                    run_server, serve_vs, verify_rev, write_atomic)
 
 IMAGE_TYPES = {
@@ -548,8 +549,7 @@ input:disabled,select:disabled{opacity:.4}
 </div></main>
 <div id=menu hidden></div>
 <script src="__MONACO_SRC__"></script>
-<script>require.config({paths:{vs:'__MONACO_PATH__'}});
-const TOKEN = '__TOKEN__';
+__MONACO_HEAD_JS__
 const $ = id => document.getElementById(id);
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const short = h => h.slice(0, 7);
@@ -564,12 +564,7 @@ const saveSettings = async () => {
   const res = await fetch('/settings', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
     'Content-Type': 'application/json'}, body: JSON.stringify(opts)});
   $('status').textContent = res.ok ? 'Settings saved' : 'Failed to save settings'; };
-const editorOpts = () => ({automaticLayout: true, wordWrap: 'on',
-  diffWordWrap: 'on', minimap: {enabled: opts.minimap}, scrollbar: {vertical: opts.minimap ? 'hidden' : 'auto'},
-  stickyScroll: {enabled: opts.sticky}, folding: true,
-  bracketPairColorization: {enabled: true}, lineNumbers: 'on',
-  quickSuggestions: {other: false, comments: false, strings: false},
-  suggestions: {showStatusBar: false}});
+__EDITOR_OPTS_JS__
 const syncSubEditors = () => {  // DiffEditor forces folding off (sticky too with hideUnchanged)
   for (const sub of [diffEditor.getOriginalEditor(), diffEditor.getModifiedEditor()])
     sub.updateOptions({minimap: {enabled: opts.minimap}, scrollbar: {vertical: opts.minimap ? 'hidden' : 'auto'}, folding: true,
@@ -578,8 +573,7 @@ const syncSubEditors = () => {  // DiffEditor forces folding off (sticky too wit
 const applyOptions = () => { if (!diffEditor) return;
   diffEditor.updateOptions({...editorOpts(), renderSideBySide: false,
     useInlineViewWhenSpaceIsLimited: true,
-    hideUnchangedRegions: {enabled: true, contextLineCount: opts.context,
-      minimumLineCount: 10, revealLineCount: 10}}); syncSubEditors(); };
+    __HIDE_UNCHANGED_JS__}); syncSubEditors(); };
 const getJSON = async p => await (await fetch(p)).json();
 const postAction = async body => {
   const r = await fetch('/action', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
@@ -757,8 +751,7 @@ async function openFile(i) {
   if (!diffEditor) { diffEditor = monaco.editor.createDiffEditor($('monaco'),
     {originalEditable: false, modifiedEditable: false, readOnly: true, ...editorOpts(),
      renderSideBySide: false, useInlineViewWhenSpaceIsLimited: true,
-     hideUnchangedRegions: {enabled: true, contextLineCount: opts.context,
-       minimumLineCount: 10, revealLineCount: 10}});
+     __HIDE_UNCHANGED_JS__});
     diffEditor.getOriginalEditor().updateOptions({readOnly: true});
     diffEditor.getModifiedEditor().updateOptions({readOnly: true}); syncSubEditors(); }
   const lang = await (await fetch(`/lang?path=${encodeURIComponent(f.path)}`)).text();
@@ -787,20 +780,10 @@ async function openFile(i) {
       $('status').textContent = res.ok ? 'Saved ' + f.path : 'Save failed'; };
     $('chead').append(b); }
 }
-const BINDINGS = [];
-const bind = (id, key, parse = v => v) => { const el = $(id); BINDINGS.push([el, key]);
-  el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key];
-  el.onchange = () => { opts[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
-    applyOptions();
-    if (['context', 'ignore', 'word', 'inter'].includes(key) && $('monaco').hidden) showFullDiff();
-    if (key === 'all') refresh(); }; };
+__SETTINGS_CORE_JS__
 bind('opt-context', 'context', Number);
 bind('opt-ignore', 'ignore'); bind('opt-word', 'word'); bind('opt-inter', 'inter', Number);
 bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky'); bind('opt-all', 'all');
-const syncControls = () => { for (const [el, key] of BINDINGS) {
-    el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key]; }
-  applyOptions(); applyPanes(); };
-fetch('/settings').then(r => r.json()).then(s => { Object.assign(opts, s); if (__ALL__) opts.all = true; syncControls(); }).catch(() => {});
 applyPanes();
 const dragPane = (div, parent, key, min, max, fromEnd) => {
   div.onpointerdown = e => { div.setPointerCapture(e.pointerId);
@@ -977,10 +960,21 @@ def main():
             if path == '/':
                 self.send_page(
                     HTML, {
-                        '__TOKEN__': token, '__SELECT__': _json_for_html(initial_select),
+                        '__MONACO_HEAD_JS__': MONACO_HEAD_JS, '__EDITOR_OPTS_JS__': EDITOR_OPTS_JS,
+                        '__SETTINGS_CORE_JS__': SETTINGS_CORE_JS,
+                        '__HIDE_UNCHANGED_JS__': HIDE_UNCHANGED_JS, '__TOKEN__': token,
+                        '__SELECT__': _json_for_html(initial_select),
                         '__HISTORY__': _json_for_html(pathspec[0] if pathspec else None),
                         '__ALL__': json.dumps(args.all_), '__MONACO_SRC__': monaco_src,
-                        '__MONACO_PATH__': monaco_path})
+                        '__MONACO_PATH__': monaco_path, '__WORD_WRAP__': "'on'",
+                        '__DIFF_WORD_WRAP__': "'on'", '__FOLDING__': 'true',
+                        '__BRACKETS__': 'true', '__LINE_NUMBERS__': "'on'",
+                        '__HIDE_ENABLED__': 'true', '__EL__': '$(id)', '__BIND_EXTRA__': (
+                            "\n    if (['context', 'ignore', 'word', 'inter'].includes(key) "
+                            "&& $('monaco').hidden) showFullDiff();"
+                            "\n    if (key === 'all') refresh(); "),
+                        '__SYNC_EXTRA__': ' applyPanes();',
+                        '__FETCH_EXTRA__': ' if (__ALL__) opts.all = true; '})
             elif path == '/settings':
                 self.handle_settings_get('gitwebui-k')
             elif path == '/commits':

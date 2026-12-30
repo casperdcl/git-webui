@@ -160,6 +160,57 @@ def monaco_urls(vs_dir):
             f'https://cdn.jsdelivr.net/npm/monaco-editor@{MONACO_VERSION}/min/vs')
 
 
+# Shared page fragments, interpolated into each tool's HTML via send_page.
+# Placeholders in a fragment (e.g. __TOKEN__) are substituted after the
+# fragment itself, so fragments must come first in the replacements dict.
+MONACO_HEAD_JS = '''<script>require.config({paths:{vs:'__MONACO_PATH__'}});
+const TOKEN = '__TOKEN__';'''
+
+THEME_JS = '''// # noqa: E501
+  const scheme = window.matchMedia('(prefers-color-scheme: dark)');
+  const applyTheme = () => monaco.editor.setTheme(scheme.matches ? 'vs-dark' : 'vs');
+  applyTheme(); scheme.addEventListener('change', applyTheme);
+  const lang = await (await fetch('/lang')).text();
+  const get = async p => await (await fetch(p)).text();'''
+
+VIEW_CONTROLS_HTML = '''<!-- # noqa: E501 -->
+<label>View <select id=opt-view><option value=side>Side by side</option><option value=inline>Inline</option></select></label>
+<label><input type=checkbox id=opt-hide> Hide unchanged</label><label>Context <input type=number id=opt-context min=0 max=50 value=3></label>
+<label><input type=checkbox id=opt-wrap> Wrap</label><label><input type=checkbox id=opt-minimap> Minimap</label>
+<label><input type=checkbox id=opt-sticky> Sticky headers</label><label><input type=checkbox id=opt-fold checked> Folding</label>
+<label><input type=checkbox id=opt-brackets checked> Brackets</label>
+<label><input type=checkbox id=opt-lines checked> Linenums</label>
+<label><input type=checkbox id=opt-resize checked> Resize panes</label><button id=save-settings>Save settings</button>'''
+
+EDITOR_OPTS_JS = '''// # noqa: E501
+const editorOpts = () => ({automaticLayout: true, wordWrap: __WORD_WRAP__,
+    diffWordWrap: __DIFF_WORD_WRAP__, minimap: {enabled: opts.minimap}, scrollbar: {vertical: opts.minimap ? 'hidden' : 'auto'},
+    stickyScroll: {enabled: opts.sticky}, folding: __FOLDING__,
+    bracketPairColorization: {enabled: __BRACKETS__}, lineNumbers: __LINE_NUMBERS__,
+    enableSplitViewResizing: opts.resize, quickSuggestions: {other: false, comments: false, strings: false},
+    suggestions: {showStatusBar: false}});'''
+
+SETTINGS_CORE_JS = '''// # noqa: E501
+const BINDINGS = [];
+const bind = (id, key, parse = v => v) => { const el = __EL__; BINDINGS.push([el, key]);
+  el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key];
+  el.onchange = () => { opts[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
+    applyOptions();__BIND_EXTRA__}; };
+const syncControls = () => { for (const [el, key] of BINDINGS) {
+    el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key]; }
+  applyOptions();__SYNC_EXTRA__};
+fetch('/settings').then(r => r.json()).then(s => {
+  Object.assign(opts, s);__FETCH_EXTRA__syncControls(); }).catch(() => {});'''
+
+HIDE_UNCHANGED_JS = (
+    'hideUnchangedRegions: {enabled: __HIDE_ENABLED__, contextLineCount: opts.context, '
+    'minimumLineCount: 10, revealLineCount: 10}')
+
+EXIT_JS = '''// # noqa: E501
+  document.getElementById('exit').onclick = async () => {
+    await fetch('/exit', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN}}); window.close(); };'''
+
+
 def read(path):
     p = Path(path)
     data = p.read_bytes() if p.is_file() else b''

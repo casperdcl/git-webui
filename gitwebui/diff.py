@@ -11,8 +11,9 @@ import sys
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from .util import (BaseHandler, ensure_monaco, guess_lang, monaco_urls, read, read_body,
-                   run_server, serve_vs, stage_file)
+from .util import (EDITOR_OPTS_JS, EXIT_JS, HIDE_UNCHANGED_JS, MONACO_HEAD_JS, SETTINGS_CORE_JS,
+                   THEME_JS, VIEW_CONTROLS_HTML, BaseHandler, ensure_monaco, guess_lang,
+                   monaco_urls, read, read_body, run_server, serve_vs, stage_file)
 
 HTML = '''<!doctype html><title>git-webui-diff</title><!-- # noqa: E501 -->
 <meta charset=utf-8>
@@ -20,32 +21,16 @@ HTML = '''<!doctype html><title>git-webui-diff</title><!-- # noqa: E501 -->
 main{display:flex;flex-direction:column;height:calc(100vh - 52px)}#diff{flex:1;min-height:0}#multi-bar{display:flex;gap:8px;padding:4px 8px;align-items:center}</style>
 <header><b>git-webui-diff</b><span id=status></span>
 <button id=save-keep hidden>Save</button><button id=save>Save &amp; Exit</button><button id=exit>Exit without Saving</button>
-<label>View <select id=opt-view><option value=side>Side by side</option><option value=inline>Inline</option></select></label>
-<label><input type=checkbox id=opt-hide> Hide unchanged</label><label>Context <input type=number id=opt-context min=0 max=50 value=3></label>
-<label><input type=checkbox id=opt-wrap> Wrap</label><label><input type=checkbox id=opt-minimap> Minimap</label>
-<label><input type=checkbox id=opt-sticky> Sticky headers</label><label><input type=checkbox id=opt-fold checked> Folding</label>
-<label><input type=checkbox id=opt-brackets checked> Brackets</label>
-<label><input type=checkbox id=opt-lines checked> Linenums</label>
-<label><input type=checkbox id=opt-resize checked> Resize panes</label><button id=save-settings>Save settings</button>
+__VIEW_CONTROLS_HTML__
 </header>
 <main><div id=multi-bar hidden><select id=files></select><span id=file-status></span></div><div id=diff></div></main>
 <script src="__MONACO_SRC__"></script>
-<script>require.config({paths:{vs:'__MONACO_PATH__'}});
-const TOKEN = '__TOKEN__';
+__MONACO_HEAD_JS__
 require(['vs/editor/editor.main'], async () => {
-  const scheme = window.matchMedia('(prefers-color-scheme: dark)');
-  const applyTheme = () => monaco.editor.setTheme(scheme.matches ? 'vs-dark' : 'vs');
-  applyTheme(); scheme.addEventListener('change', applyTheme);
-  const lang = await (await fetch('/lang')).text();
-  const get = async p => await (await fetch(p)).text();
+__THEME_JS__
 const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false,
     sticky: false, fold: true, brackets: true, lines: true, resize: true};
-  const editorOpts = () => ({automaticLayout: true, wordWrap: opts.wrap ? 'on' : 'off',
-    diffWordWrap: opts.wrap ? 'on' : 'inherit', minimap: {enabled: opts.minimap}, scrollbar: {vertical: opts.minimap ? 'hidden' : 'auto'},
-    stickyScroll: {enabled: opts.sticky}, folding: opts.fold,
-    bracketPairColorization: {enabled: opts.brackets}, lineNumbers: opts.lines ? 'on' : 'off',
-    enableSplitViewResizing: opts.resize, quickSuggestions: {other: false, comments: false, strings: false},
-    suggestions: {showStatusBar: false}});
+__EDITOR_OPTS_JS__
   let diff, fileSel, show;
   if ('__MODE__' === 'dir') {
     document.getElementById('multi-bar').hidden = false;
@@ -65,8 +50,7 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
   diff = monaco.editor.createDiffEditor(document.getElementById('diff'),
     {originalEditable: true, modifiedEditable: true, ...editorOpts(),
      renderSideBySide: opts.view === 'side', useInlineViewWhenSpaceIsLimited: opts.view === 'inline',
-     hideUnchangedRegions: {enabled: opts.hide, contextLineCount: opts.context,
-       minimumLineCount: 10, revealLineCount: 10}});
+     __HIDE_UNCHANGED_JS__});
   if ('__MODE__' === 'dir') await show();
   else await diff.setModel({original: monaco.editor.createModel(await get('/file/local'), lang),
                  modified: monaco.editor.createModel(await get('/file/remote'), lang)});
@@ -78,19 +62,10 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
   syncSubEditors();
   const applyOptions = () => { diff.updateOptions({...editorOpts(),
     renderSideBySide: opts.view === 'side', useInlineViewWhenSpaceIsLimited: opts.view === 'inline',
-    hideUnchangedRegions: {enabled: opts.hide, contextLineCount: opts.context,
-      minimumLineCount: 10, revealLineCount: 10}}); syncSubEditors(); };
+    __HIDE_UNCHANGED_JS__}); syncSubEditors(); };
   const saveSettings = async () => { await fetch('/settings', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
     'Content-Type': 'application/json'}, body: JSON.stringify(opts)}); };
-  const BINDINGS = [];
-  const bind = (id, key, parse = v => v) => { const el = document.getElementById(id); BINDINGS.push([el, key]);
-    el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key];
-    el.onchange = () => { opts[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
-      applyOptions(); }; };
-  const syncControls = () => { for (const [el, key] of BINDINGS) {
-      el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key]; }
-    applyOptions(); };
-  fetch('/settings').then(r => r.json()).then(s => { Object.assign(opts, s); syncControls(); }).catch(() => {});
+__SETTINGS_CORE_JS__
   bind('opt-view', 'view'); bind('opt-hide', 'hide'); bind('opt-context', 'context', Number);
   bind('opt-wrap', 'wrap'); bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky');
   bind('opt-fold', 'fold'); bind('opt-brackets', 'brackets'); bind('opt-lines', 'lines');
@@ -107,8 +82,7 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
   };
   document.getElementById('save-keep').onclick = () => doSave(false);
   document.getElementById('save').onclick = () => doSave(true);
-  document.getElementById('exit').onclick = async () => {
-    await fetch('/exit', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN}}); window.close(); };
+__EXIT_JS__
   setInterval(() => fetch('/ping'), 2000); // server exits once the tab closes
 });</script>'''
 
@@ -166,8 +140,19 @@ def main():
             elif self.path == '/':
                 self.send_page(
                     HTML, {
-                        '__MODE__': mode, '__TOKEN__': token, '__MONACO_SRC__': monaco_src,
-                        '__MONACO_PATH__': monaco_path})
+                        '__VIEW_CONTROLS_HTML__': VIEW_CONTROLS_HTML,
+                        '__MONACO_HEAD_JS__': MONACO_HEAD_JS, '__THEME_JS__': THEME_JS,
+                        '__EDITOR_OPTS_JS__': EDITOR_OPTS_JS,
+                        '__SETTINGS_CORE_JS__': SETTINGS_CORE_JS,
+                        '__HIDE_UNCHANGED_JS__': HIDE_UNCHANGED_JS, '__EXIT_JS__': EXIT_JS,
+                        '__TOKEN__': token, '__MONACO_SRC__': monaco_src,
+                        '__MONACO_PATH__': monaco_path, '__MODE__': mode,
+                        '__WORD_WRAP__': "opts.wrap ? 'on' : 'off'",
+                        '__DIFF_WORD_WRAP__': "opts.wrap ? 'on' : 'inherit'",
+                        '__FOLDING__': 'opts.fold', '__BRACKETS__': 'opts.brackets',
+                        '__LINE_NUMBERS__': "opts.lines ? 'on' : 'off'",
+                        '__HIDE_ENABLED__': 'opts.hide', '__EL__': 'document.getElementById(id)',
+                        '__BIND_EXTRA__': '', '__SYNC_EXTRA__': '', '__FETCH_EXTRA__': ''})
             elif mode == 'dir' and self.path == '/files':
                 self.send_text(
                     json.dumps([{
