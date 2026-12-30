@@ -1,7 +1,7 @@
 """Browser-based web UI port of gitk.
 
 Usage:
-  git-webui-k [REPO] [--all]   # REPO defaults to '.'; like gitk: HEAD only unless --all
+  git-webui-k [REPO] [--all]   # REPO defaults to '.'; HEAD + stash@{0} unless --all
 """
 import argparse
 import base64
@@ -171,8 +171,23 @@ def _parse_commits(raw):
     return commits
 
 
-def _list_commits(repo, limit=None, git_args=(), pseudo=True, revs=(), all_=False):
-    raw = run_git(repo, 'log', *(revs or (['--all'] if all_ else ['HEAD'])), '--topo-order',
+def _default_revs(repo, all_refs):
+    """Revs for a default (no-rev) listing: HEAD + stash@{0}, or all branches/tags/stashes."""
+    if all_refs:
+        refs = [
+            line for line in run_git(repo, 'for-each-ref', '--format=%(refname)', 'refs/heads',
+                                     'refs/remotes', 'refs/tags', 'refs/stash').splitlines()
+            if line]
+        if refs:
+            return refs
+    revs = ['HEAD']
+    if verify_rev(repo, 'stash@{0}'):
+        revs.append('stash@{0}')
+    return revs
+
+
+def _list_commits(repo, limit=None, git_args=(), pseudo=True, revs=(), all_refs=False):
+    raw = run_git(repo, 'log', *(revs or _default_revs(repo, all_refs)), '--topo-order',
                   *(['-n', str(limit)] if limit else []), '--date=iso-strict',
                   '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s', *git_args)
     return _finalize(repo,
@@ -203,11 +218,11 @@ def _git_lines(repo, *args):
         proc.stdout.close()
 
 
-def list_commits(repo, limit=None, q='', scope='all', ci=True, revs=(), all_=False):
-    """Commits matching regex q in scope; q='' lists revs (default HEAD, --all for every ref)."""
-    default_revs = ['--all'] if all_ else ['HEAD']
+def list_commits(repo, limit=None, q='', scope='all', ci=True, revs=(), all_refs=False):
+    """Commits matching regex q in scope; q='' lists revs (default HEAD + stash@{0})."""
+    default_revs = _default_revs(repo, all_refs) if not revs else list(revs)
     if not q:
-        return _list_commits(repo, limit, revs=revs, all_=all_)
+        return _list_commits(repo, limit, revs=revs, all_refs=all_refs)
     if scope not in SEARCH_SCOPES:
         raise ValueError(f'unknown search scope: {scope!r}')
     try:
@@ -513,6 +528,7 @@ input:disabled,select:disabled{opacity:.4}
 <select id=search-scope><option value=all>Commit</option><option value=message>↳ Message</option><option value=author>↳ Author</option><option value=committer>↳ Committer</option><option value=hash>↳ Hash</option><option value=refname>↳ Refname</option><option value=path>Path</option><option value=diff>diff</option></select>
 <label><input type=checkbox id=search-ci checked> Ignore case</label>
 <button id=search-btn>Search</button><span id=search-count></span></span>
+<label><input type=checkbox id=opt-all> All branches</label>
 <span id=vbar></span>
 <label>Context <input type=number id=opt-context min=0 max=50 value=3></label>
 <label><input type=checkbox id=opt-ignore> Ignore space</label>
@@ -540,7 +556,7 @@ const short = h => h.slice(0, 7);
 const PSEUDO_JS = {STAGED: 1, UNSTAGED: 1};
 let commits = [], byHash = {}, children = {}, branches = [], selected = __SELECT__, historyPath = __HISTORY__, detail = null, currentFile = null, diffEditor = null, monacoReady = null;
 const opts = {context: 3, ignore: false, word: false, inter: 0,
-  minimap: false, sticky: false};
+  minimap: false, sticky: false, all: __ALL__};
 const saveSettings = async () => {
   const res = await fetch('/settings', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
     'Content-Type': 'application/json'}, body: JSON.stringify(opts)});
@@ -773,14 +789,15 @@ const bind = (id, key, parse = v => v) => { const el = $(id); BINDINGS.push([el,
   el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key];
   el.onchange = () => { opts[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
     applyOptions();
-    if (['context', 'ignore', 'word', 'inter'].includes(key) && $('monaco').hidden) showFullDiff(); }; };
+    if (['context', 'ignore', 'word', 'inter'].includes(key) && $('monaco').hidden) showFullDiff();
+    if (key === 'all') refresh(); }; };
 bind('opt-context', 'context', Number);
 bind('opt-ignore', 'ignore'); bind('opt-word', 'word'); bind('opt-inter', 'inter', Number);
-bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky');
+bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky'); bind('opt-all', 'all');
 const syncControls = () => { for (const [el, key] of BINDINGS) {
     el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key]; }
   applyOptions(); };
-fetch('/settings').then(r => r.json()).then(s => { Object.assign(opts, s); syncControls(); }).catch(() => {});
+fetch('/settings').then(r => r.json()).then(s => { Object.assign(opts, s); if (__ALL__) opts.all = true; syncControls(); }).catch(() => {});
 document.getElementById('save-settings').onclick = saveSettings;
 function openRefMenu(x, y, name, kind, isHead) {  // gitk head menu: branch ops only; tags: delete/copy
   const m = $('menu');
@@ -805,6 +822,7 @@ function openRefMenu(x, y, name, kind, isHead) {  // gitk head menu: branch ops 
     }});
 }
 let search = {q: '', scope: 'all', ci: true};
+
 function openFileMenu(x, y, path) {  // 'Show history of this file' -> --follow list
   const m = $('menu');
   m.innerHTML = '<div>Show history of this file</div>';
@@ -812,8 +830,9 @@ function openFileMenu(x, y, path) {  // 'Show history of this file' -> --follow 
   m.querySelector('div').onclick = () => { m.hidden = true; historyPath = path; refresh(); }; }
 async function refresh() {
   const p = new URLSearchParams(search);
+  p.set('all', opts.all ? '1' : '0');
   if (historyPath) p.set('path', historyPath);
-  const res = await fetch('/commits' + ((search.q || historyPath) ? '?' + p : ''));
+  const res = await fetch('/commits' + '?' + p);
   if (!res.ok) { $('status').textContent = 'Invalid search'; return; }
   commits = await res.json(); byHash = Object.fromEntries(commits.map(c => [c.hash, c]));
   $('search-count').textContent = search.q ? `${commits.length} match${commits.length === 1 ? '' : 'es'}` : '';
@@ -901,7 +920,7 @@ def main():
     parser.add_argument('revs', nargs='*')
     parser.add_argument('--select-commit', dest='select_commit', default=None)
     parser.add_argument('--all', dest='all_', action='store_true',
-                        help='show commits from all refs, not just HEAD ancestry')
+                        help='start with "all branches" checked: all branches, tags and stashes')
     args = parser.parse_args(raw)
     if Path(args.repo).is_dir(
     ):  # first positional is the repo; otherwise it is a rev (repo defaults to '.')
@@ -922,7 +941,7 @@ def main():
         worktree = repo  # bare repo
     try:
         run_git(repo, 'rev-parse', '--git-dir')
-        if not list_commits(repo, 1, revs=revs, all_=args.all_):
+        if not list_commits(repo, 1, revs=revs, all_refs=args.all_):
             raise RuntimeError('no commits')
     except (RuntimeError, OSError) as e:
         print(f'git-webui-k: {repo} is not a git repo with commits: {e}', file=sys.stderr)
@@ -951,9 +970,10 @@ def main():
                                  token).replace('__SELECT__', json.dumps(initial_select)).replace(
                                      '__HISTORY__',
                                      json.dumps(pathspec[0] if pathspec else None)).replace(
-                                         '__MONACO_SRC__',
-                                         monaco_src).replace('__MONACO_PATH__',
-                                                             monaco_path).encode())
+                                         '__ALL__', json.dumps(args.all_)).replace(
+                                             '__MONACO_SRC__',
+                                             monaco_src).replace('__MONACO_PATH__',
+                                                                 monaco_path).encode())
             elif path == '/settings':
                 self.send_json(load_settings('gitwebui-k'))
             elif path == '/commits':
@@ -970,9 +990,10 @@ def main():
                         limit = None
                     self.send_json(
                         list_commits(repo, limit=limit, q=query.get('q', [''])[0],
-                                     scope=query.get('scope', ['all'])[0],
-                                     ci=query.get('ci', ['1'])[0] != '0', revs=revs,
-                                     all_=args.all_))
+                                     scope=query.get('scope',
+                                                     ['all'])[0], ci=query.get('ci', ['1'])[0]
+                                     != '0', revs=revs, all_refs=query.get('all',
+                                                                           ['0'])[0] != '0'))
                 except (RuntimeError, ValueError) as e:
                     self.send_text(str(e), 400)
                     return

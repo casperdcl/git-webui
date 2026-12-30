@@ -121,7 +121,7 @@ def test_commit_files_merge_and_pseudo_rename_counts(tmp_path):
         'status': 'R100', 'path': 'g', 'old_path': None, 'added': 0, 'deleted': 0}]
 
 
-def test_default_head_only_all_shows_dangling(tmp_path):
+def test_default_head_plus_stash_all_refs(tmp_path):
     repo = make_repo(tmp_path)
     git(repo, 'checkout', '-q', '-b', 'tmp')
     (repo / 'tmp.txt').write_text('tmp\n', newline='')
@@ -131,10 +131,28 @@ def test_default_head_only_all_shows_dangling(tmp_path):
     git(repo, 'checkout', '-q', 'main')
     git(repo, 'branch', '-q', '-D', 'tmp')  # now reachable only via a non-branch ref
     git(repo, 'update-ref', 'refs/backup/tmp', dangling)
-    assert dangling not in {c['hash'] for c in wk.list_commits(repo)}  # gitk default: HEAD only
-    assert dangling in {c['hash'] for c in wk.list_commits(repo, all_=True)}
-    assert dangling not in {c['hash'] for c in wk.list_commits(repo, q='dangling', scope='message')}
-    assert dangling in {c['hash'] for c in wk.list_commits(repo, q='dangling', scope='message', all_=True)}
+    assert dangling not in {c['hash'] for c in wk.list_commits(repo)}
+    assert dangling not in {c['hash']
+                            for c in wk.list_commits(repo, all_refs=True)
+                            }  # branches/tags/stashes only
+    assert dangling not in {
+        c['hash']
+        for c in wk.list_commits(repo, q='dangling', scope='message')}
+    # an unmerged branch commit: hidden by default, shown with all_refs
+    git(repo, 'checkout', '-q', '-b', 'feature')
+    (repo / 'feat.txt').write_text('feat\n', newline='')
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-q', '-m', 'feature commit')
+    feature = wk.run_git(repo, 'rev-parse', 'HEAD').strip()
+    git(repo, 'checkout', '-q', 'main')
+    assert feature not in {c['hash'] for c in wk.list_commits(repo)}
+    assert feature in {c['hash'] for c in wk.list_commits(repo, all_refs=True)}
+    # stash@{0} is shown by default
+    (repo / 'a.txt').write_text('stashed\n', newline='')
+    git(repo, 'stash', 'push', '-q', '-m', 'wip')
+    stash = wk.run_git(repo, 'rev-parse', 'stash@{0}').strip()
+    assert stash in {c['hash'] for c in wk.list_commits(repo)}
+    assert stash in {c['hash'] for c in wk.list_commits(repo, all_refs=True)}
 
 
 def test_lanes_shared_parent_not_stolen():
@@ -575,6 +593,18 @@ def test_monaco_options(tmp_path):
         assert "const hdr = l =>" in page  # drops only a//b//dev/null headers, not -- / ++ lines
         assert "fetch('/settings')" in page  # settings persisted server-side, not localStorage
         assert 'localStorage' not in page
+        assert "id=opt-all" in page and "bind('opt-all', 'all')" in page  # persisted via opts
+        token = re.search(r"const TOKEN = '([^']+)'", page).group(1)
+        before = json.loads(get(url, '/settings'))
+
+        def post_settings(data):
+            req = urllib.request.Request(url + '/settings', data=json.dumps(data).encode(),
+                                         method='POST', headers={'X-Gitwebui-Token': token})
+            return urllib.request.urlopen(req, timeout=5)
+
+        post_settings({'all': True})
+        assert json.loads(get(url, '/settings'))['all'] is True
+        post_settings(before)  # restore the real user settings
         urllib.request.urlopen(
             urllib.request.Request(
                 url + '/exit', data=b'', method='POST', headers={
