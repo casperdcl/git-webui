@@ -10,8 +10,8 @@ import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .util import (BaseHandler, ensure_monaco, guess_lang, monaco_urls, read, run_server, serve_vs,
-                   write_atomic)
+from .util import (BaseHandler, ensure_monaco, guess_lang, monaco_urls, read, read_body,
+                   run_server, serve_vs, write_atomic)
 
 HTML = '''<!doctype html><title>git-webui-merge</title><!-- # noqa: E501 -->
 <meta charset=utf-8>
@@ -234,14 +234,8 @@ def main():
                 return
             if self.path == '/save':
                 try:
-                    length = int(self.headers['Content-Length'])
-                    if length < 0:
-                        raise ValueError
+                    body = read_body(self)
                 except (KeyError, TypeError, ValueError):
-                    self.send_text('bad request', 400)
-                    return
-                body = self.rfile.read(length)
-                if len(body) != length:
                     self.send_text('bad request', 400)
                     return
                 if has_markers(body.decode('utf-8', errors='replace')):

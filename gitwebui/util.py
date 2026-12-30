@@ -32,14 +32,24 @@ def load_settings(app):
         return {}
 
 
-def write_atomic(path, data):
-    """Write bytes via a temp file in the same directory, then os.replace."""
+def stage_file(path, data):
+    """Write bytes to a temp file next to `path`; return its path (caller replaces it)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + '.', suffix='.tmp')
     try:
         with os.fdopen(fd, 'wb') as fh:
             fh.write(data)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return tmp
+
+
+def write_atomic(path, data):
+    """Write bytes via a temp file in the same directory, then os.replace."""
+    tmp = stage_file(path, data)
+    try:
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -247,9 +257,20 @@ def serve_vs(vs_dir, path):
         '.wasm': 'application/wasm'}.get(target.suffix, 'application/octet-stream'))
 
 
+def read_body(handler):
+    """Raw request body; raises KeyError/ValueError/TypeError on bad input."""
+    length = int(handler.headers['Content-Length'])
+    if length < 0:
+        raise ValueError
+    body = handler.rfile.read(length)
+    if len(body) != length:
+        raise ValueError
+    return body
+
+
 def read_json_body(handler):
     """Parsed JSON request body; raises KeyError/ValueError/TypeError on bad input."""
-    return json.loads(handler.rfile.read(int(handler.headers['Content-Length'])))
+    return json.loads(read_body(handler))
 
 
 def open_browser(url):

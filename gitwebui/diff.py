@@ -8,11 +8,11 @@ import json
 import os
 import secrets
 import sys
-import tempfile
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from .util import BaseHandler, ensure_monaco, guess_lang, monaco_urls, read, run_server, serve_vs
+from .util import (BaseHandler, ensure_monaco, guess_lang, monaco_urls, read, read_body,
+                   run_server, serve_vs, stage_file)
 
 HTML = '''<!doctype html><title>git-webui-diff</title><!-- # noqa: E501 -->
 <meta charset=utf-8>
@@ -206,14 +206,8 @@ def main():
                 return
             if self.path in ('/save', '/save-keep'):
                 try:
-                    length = int(self.headers['Content-Length'])
-                    if length < 0:
-                        raise ValueError
+                    body = read_body(self)
                 except (KeyError, TypeError, ValueError):
-                    self.send_text('bad request', 400)
-                    return
-                body = self.rfile.read(length)
-                if len(body) != length:
                     self.send_text('bad request', 400)
                     return
                 try:
@@ -241,14 +235,8 @@ def main():
                 tmps = {}
                 try:  # stage all temp files first, then replace them one by one
                     for name, target in targets.items():
-                        if name not in values:
-                            continue
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=target.name + '.',
-                                                   suffix='.tmp')
-                        with os.fdopen(fd, 'wb') as fh:
-                            fh.write(values[name])
-                        tmps[name] = tmp
+                        if name in values:
+                            tmps[name] = stage_file(target, values[name])
                     for name, tmp in list(tmps.items()):
                         os.replace(tmp, targets[name])
                         del tmps[name]
