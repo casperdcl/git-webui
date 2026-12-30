@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlparse
 
 from .util import (BaseHandler, bind_server, ensure_monaco, guess_lang, load_settings, monaco_urls,
                    open_browser, read, read_json_body, save_settings, serve_vs, start_idle_watch)
@@ -190,7 +190,7 @@ def main():
                     self.send_text('not found', 404)
             elif self.path.startswith('/file/') and self.path[6:] in texts:
                 self.send_text(texts[self.path[6:]])
-            elif (vs := serve_vs(vs_dir, self.path)):
+            elif (vs := serve_vs(vs_dir, urlparse(self.path).path)):
                 self.send_bytes(*vs)
             elif self.path == '/lang':
                 self.send_text(lang)

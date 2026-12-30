@@ -1090,8 +1090,11 @@ def main():
                 if rev not in PSEUDO and not verify_rev(repo, rev):
                     self.send_text('unknown commit', 400)
                     return
-                data = file_blob(repo, rev, unquote(rel),
-                                 query.get('side', ['commit'])[0], worktree)
+                side = query.get('side', ['commit'])[0]
+                if side not in ('commit', 'parent'):
+                    self.send_text('invalid side', 400)
+                    return
+                data = file_blob(repo, rev, unquote(rel), side, worktree)
                 if data is None:
                     self.send_text('no such file', 404)
                 elif is_binary(data):
@@ -1104,8 +1107,11 @@ def main():
                 if rev not in PSEUDO and not verify_rev(repo, rev):
                     self.send_text('unknown commit', 400)
                     return
-                data = file_blob(repo, rev, unquote(rel),
-                                 query.get('side', ['commit'])[0], worktree)
+                side = query.get('side', ['commit'])[0]
+                if side not in ('commit', 'parent'):
+                    self.send_text('invalid side', 400)
+                    return
+                data = file_blob(repo, rev, unquote(rel), side, worktree)
                 if data is None:
                     self.send_text('no such file', 404)
                 else:
