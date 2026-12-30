@@ -112,6 +112,8 @@ def test_usage():
         ('a\nb\nc\nd\n', 'a\nB\nc\nd\n', 'a\nb\nc\nD\n',
          'a\nB\nc\nD\n'),  # no both-unchanged line between edits
         ('a\nb\n', 'a\nX\nb\n', 'a\nY\nb\n', 'a\nb\n'),  # both insert differently at same point
+        ('a\nb\nc\n', 'a\nX\nb\nc\n', 'a\nB\nc\n', 'a\nX\nB\nc\n'),  # insert next to other's edit
+        ('a\nb\nc\n', 'a\nB\nc\n', 'a\nX\nb\nc\n', 'a\nX\nB\nc\n'),  # same, reversed sides
         ('', '', '', ''),])
 def test_auto_merge(base, local, remote, expected):
     assert wm.auto_merge(base, local, remote) == expected

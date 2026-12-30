@@ -168,6 +168,13 @@ def auto_merge(base, local, remote):
         if lo == lo2 and hi == hi2 and sides[0][olo:ohi] == sides[1][olo2:ohi2]:
             out.extend(sides[0][olo:ohi])
             i = hi
+        elif (hi == lo) != (
+                hi2 == lo2):  # one side only inserts at i: emit it, then the other's edit
+            ins, rep = (0, 1) if hi == lo else (1, 0)
+            ranges = [(olo, ohi), (olo2, ohi2)]
+            out.extend(sides[ins][slice(*ranges[ins])])
+            out.extend(sides[rep][slice(*ranges[rep])])
+            i = max(hi, hi2)
         else:
             out.extend(bl[i:max(hi, hi2)])
             i = max(hi, hi2)
