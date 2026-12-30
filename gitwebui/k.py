@@ -927,6 +927,12 @@ setInterval(() => fetch('/ping'), 2000); // server exits once the tab closes
 </script>'''
 
 
+def _json_for_html(obj):
+    # JSON inside <script>: escape <, >, & so a value cannot break out of the block
+    return (json.dumps(obj).replace('<', '\\u003c').replace('>',
+                                                            '\\u003e').replace('&', '\\u0026'))
+
+
 def main():
     raw, pathspec = sys.argv[1:], [
     ]  # '--' separates revs from pathspecs (REMAINDER would swallow revs)
@@ -983,14 +989,13 @@ def main():
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.end_headers()
                 self.wfile.write(
-                    HTML.replace('__TOKEN__',
-                                 token).replace('__SELECT__', json.dumps(initial_select)).replace(
-                                     '__HISTORY__',
-                                     json.dumps(pathspec[0] if pathspec else None)).replace(
-                                         '__ALL__', json.dumps(args.all_)).replace(
-                                             '__MONACO_SRC__',
-                                             monaco_src).replace('__MONACO_PATH__',
-                                                                 monaco_path).encode())
+                    HTML.replace('__TOKEN__', token).replace(
+                        '__SELECT__', _json_for_html(initial_select)).replace(
+                            '__HISTORY__',
+                            _json_for_html(pathspec[0] if pathspec else None)).replace(
+                                '__ALL__', json.dumps(args.all_)).replace(
+                                    '__MONACO_SRC__',
+                                    monaco_src).replace('__MONACO_PATH__', monaco_path).encode())
             elif path == '/settings':
                 self.send_json(load_settings('gitwebui-k'))
             elif path == '/commits':
