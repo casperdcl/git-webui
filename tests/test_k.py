@@ -121,6 +121,22 @@ def test_commit_files_merge_and_pseudo_rename_counts(tmp_path):
         'status': 'R100', 'path': 'g', 'old_path': None, 'added': 0, 'deleted': 0}]
 
 
+def test_default_head_only_all_shows_dangling(tmp_path):
+    repo = make_repo(tmp_path)
+    git(repo, 'checkout', '-q', '-b', 'tmp')
+    (repo / 'tmp.txt').write_text('tmp\n', newline='')
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-q', '-m', 'dangling commit')
+    dangling = wk.run_git(repo, 'rev-parse', 'HEAD').strip()
+    git(repo, 'checkout', '-q', 'main')
+    git(repo, 'branch', '-q', '-D', 'tmp')  # now reachable only via a non-branch ref
+    git(repo, 'update-ref', 'refs/backup/tmp', dangling)
+    assert dangling not in {c['hash'] for c in wk.list_commits(repo)}  # gitk default: HEAD only
+    assert dangling in {c['hash'] for c in wk.list_commits(repo, all_=True)}
+    assert dangling not in {c['hash'] for c in wk.list_commits(repo, q='dangling', scope='message')}
+    assert dangling in {c['hash'] for c in wk.list_commits(repo, q='dangling', scope='message', all_=True)}
+
+
 def test_lanes_shared_parent_not_stolen():
     # Two children of P listed before P: second child must not steal lane 0
     # (the first child's) for P, or P would appear under the second child's branch.

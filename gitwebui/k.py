@@ -1,7 +1,7 @@
 """Browser-based web UI port of gitk.
 
 Usage:
-  git-webui-k [REPO]   # REPO defaults to '.'; like gitk, no commit limit
+  git-webui-k [REPO] [--all]   # REPO defaults to '.'; like gitk: HEAD only unless --all
 """
 import argparse
 import base64
@@ -171,8 +171,8 @@ def _parse_commits(raw):
     return commits
 
 
-def _list_commits(repo, limit=None, git_args=(), pseudo=True, revs=()):
-    raw = run_git(repo, 'log', *(revs or ['--all']), '--topo-order',
+def _list_commits(repo, limit=None, git_args=(), pseudo=True, revs=(), all_=False):
+    raw = run_git(repo, 'log', *(revs or (['--all'] if all_ else ['HEAD'])), '--topo-order',
                   *(['-n', str(limit)] if limit else []), '--date=iso-strict',
                   '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s', *git_args)
     return _finalize(repo,
@@ -203,10 +203,11 @@ def _git_lines(repo, *args):
         proc.stdout.close()
 
 
-def list_commits(repo, limit=None, q='', scope='all', ci=True, revs=()):
-    """Commits matching regex q in scope; q='' lists revs (default --all). Search ignores revs."""
+def list_commits(repo, limit=None, q='', scope='all', ci=True, revs=(), all_=False):
+    """Commits matching regex q in scope; q='' lists revs (default HEAD, --all for every ref)."""
+    default_revs = ['--all'] if all_ else ['HEAD']
     if not q:
-        return _list_commits(repo, limit, revs=revs)
+        return _list_commits(repo, limit, revs=revs, all_=all_)
     if scope not in SEARCH_SCOPES:
         raise ValueError(f'unknown search scope: {scope!r}')
     try:
@@ -215,13 +216,13 @@ def list_commits(repo, limit=None, q='', scope='all', ci=True, revs=()):
         raise ValueError(f'invalid regex: {q!r}') from e
     # -G is ERE (like Python); rest are BRE so need filtering
     if scope == 'diff':
-        return _list_commits(repo, limit, ['-G' + q, '-U0'] + (['-i'] if ci else []),
-                             pseudo=False)  # git filters before -n; no pseudo rows
+        return _list_commits(repo, limit, ['-G' + q, '-U0'] + (['-i'] if ci else []), pseudo=False,
+                             revs=revs or default_revs)  # git filters before -n; no pseudo rows
     if scope in ('hash', 'refname'):  # no git regex on hash/refnames: filter in Python
         labels = _ref_labels(repo)
         commits = []
-        for raw in _git_lines(repo, 'log', '--all', '--topo-order', '--date=iso-strict',
-                              '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s'):
+        for raw in _git_lines(repo, 'log', *(revs or default_revs), '--topo-order',
+                              '--date=iso-strict', '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s'):
             parts = raw.rstrip('\n').split('\x1f')
             if len(parts) == 5 and (rx.search(parts[0]) if scope == 'hash' else any(
                     rx.search(r['name']) for r in labels.get(parts[0], []))):
@@ -233,8 +234,9 @@ def list_commits(repo, limit=None, q='', scope='all', ci=True, revs=()):
         return _finalize(repo, commits, labels)
     if scope == 'path':  # no git regex on filenames; fetch --name-only once
         commits, paths = [], []
-        for raw in _git_lines(repo, 'log', '--all', '--topo-order', '-m', '--date=iso-strict',
-                              '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s', '--name-only'):
+        for raw in _git_lines(repo, 'log', *(revs or default_revs), '--topo-order', '-m',
+                              '--date=iso-strict', '--pretty=format:%H%x1f%P%x1f%an%x1f%ad%x1f%s',
+                              '--name-only'):
             line = raw.rstrip('\n')
             if '\x1f' in line:
                 if limit and sum(1 for ps in paths if any(rx.search(p) for p in ps)) >= limit:
@@ -276,7 +278,7 @@ def list_commits(repo, limit=None, q='', scope='all', ci=True, revs=()):
 
     buffer = ''
     for line in _git_lines(
-            repo, 'log', '--all', '--topo-order', '--date=iso-strict',
+            repo, 'log', *(revs or default_revs), '--topo-order', '--date=iso-strict',
             '--pretty=format:%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%cn%x1f%ce%x1f%B%x1e'):
         buffer += line
         while '\x1e' in buffer:
@@ -898,6 +900,8 @@ def main():
     parser.add_argument('repo', nargs='?', default='.')
     parser.add_argument('revs', nargs='*')
     parser.add_argument('--select-commit', dest='select_commit', default=None)
+    parser.add_argument('--all', dest='all_', action='store_true',
+                        help='show commits from all refs, not just HEAD ancestry')
     args = parser.parse_args(raw)
     if Path(args.repo).is_dir(
     ):  # first positional is the repo; otherwise it is a rev (repo defaults to '.')
@@ -918,7 +922,7 @@ def main():
         worktree = repo  # bare repo
     try:
         run_git(repo, 'rev-parse', '--git-dir')
-        if not list_commits(repo, 1, revs=revs):
+        if not list_commits(repo, 1, revs=revs, all_=args.all_):
             raise RuntimeError('no commits')
     except (RuntimeError, OSError) as e:
         print(f'git-webui-k: {repo} is not a git repo with commits: {e}', file=sys.stderr)
@@ -967,7 +971,8 @@ def main():
                     self.send_json(
                         list_commits(repo, limit=limit, q=query.get('q', [''])[0],
                                      scope=query.get('scope', ['all'])[0],
-                                     ci=query.get('ci', ['1'])[0] != '0', revs=revs))
+                                     ci=query.get('ci', ['1'])[0] != '0', revs=revs,
+                                     all_=args.all_))
                 except (RuntimeError, ValueError) as e:
                     self.send_text(str(e), 400)
                     return
