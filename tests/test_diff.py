@@ -1,55 +1,12 @@
 import json
-import os
-import queue
 import re
 import shutil
 import subprocess
 import sys
-import threading
 import urllib.error
 import urllib.request
-from contextlib import contextmanager
 
 import pytest
-
-
-@contextmanager
-def serve(*args):
-    proc = subprocess.Popen([sys.executable, '-m', 'gitwebui.diff', *map(str, args)],
-                            stdout=subprocess.PIPE, text=True,
-                            env={**os.environ, 'GITWEBUI_NO_BROWSER': '1'})
-    lines = queue.Queue()
-    threading.Thread(target=lambda: [lines.put(line) for line in proc.stdout], daemon=True).start()
-    url = lines.get(timeout=60).split()[-1]
-    assert url.startswith('http://127.0.0.1:'), url
-    try:
-        yield proc, url
-    finally:
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        proc.stdout.close()
-
-
-def get(url, path):
-    return urllib.request.urlopen(url + path, timeout=5).read().decode()
-
-
-def post(url, path, data=b'', token='bad'):
-    if token == 'auto':
-        token = re.search(r"const TOKEN = '([^']+)'", get(url, '/')).group(1)
-    req = urllib.request.Request(url + path, data=data, method='POST',
-                                 headers={'X-Gitwebui-Token': token})
-    return urllib.request.urlopen(req, timeout=5).read().decode()
-
-
-def make_files(tmp_path, **texts):
-    paths = {}
-    for name, text in texts.items():
-        paths[name] = tmp_path / f'{name}.txt'
-        paths[name].write_text(text, newline='')
-    return paths
 
 
 def test_usage():
@@ -61,9 +18,9 @@ def test_usage():
                           capture_output=True).returncode == 2
 
 
-def test_diff_mode(tmp_path):
-    paths = make_files(tmp_path, old='old\n', new='new\n')
-    with serve(paths['old'], paths['new']) as (proc, url):
+def test_diff_mode(tmp_path, serve_diff, get, post, make_files):
+    paths = make_files(old='old\n', new='new\n')
+    with serve_diff(paths['old'], paths['new']) as (proc, url):
         assert get(url, '/file/local') == 'old\n'
         assert get(url, '/file/remote') == 'new\n'
         assert get(url, '/lang') == 'plaintext'
@@ -72,9 +29,9 @@ def test_diff_mode(tmp_path):
     assert paths['old'].read_text() == 'old\n'
 
 
-def test_diff_save_both_sides(tmp_path):
-    paths = make_files(tmp_path, old='old\n', new='new\n')
-    with serve(paths['old'], paths['new']) as (proc, url):
+def test_diff_save_both_sides(tmp_path, serve_diff, post, make_files):
+    paths = make_files(old='old\n', new='new\n')
+    with serve_diff(paths['old'], paths['new']) as (proc, url):
         assert post(url, '/save',
                     json.dumps({'local': 'LEFT\n', 'remote': 'RIGHT\n'}).encode(),
                     token='auto') == 'ok'
@@ -83,9 +40,9 @@ def test_diff_save_both_sides(tmp_path):
     assert paths['new'].read_text() == 'RIGHT\n'
 
 
-def test_diff_save_bad_token(tmp_path):
-    paths = make_files(tmp_path, old='old\n', new='new\n')
-    with serve(paths['old'], paths['new']) as (proc, url):
+def test_diff_save_bad_token(tmp_path, serve_diff, post, make_files):
+    paths = make_files(old='old\n', new='new\n')
+    with serve_diff(paths['old'], paths['new']) as (proc, url):
         with pytest.raises(urllib.error.HTTPError) as excinfo:
             post(url, '/save', json.dumps({'local': 'x', 'remote': 'y'}).encode(), token='bad')
         assert excinfo.value.code == 403
@@ -94,10 +51,10 @@ def test_diff_save_bad_token(tmp_path):
     assert paths['new'].read_text() == 'new\n'
 
 
-def test_missing_remote_is_empty(tmp_path):
+def test_missing_remote_is_empty(tmp_path, serve_diff, get, post):
     left = tmp_path / 'left.txt'
     left.write_text('left\n', newline='')
-    with serve(left, tmp_path / 'absent.txt') as (proc, url):
+    with serve_diff(left, tmp_path / 'absent.txt') as (proc, url):
         assert get(url, '/file/local') == 'left\n'
         assert get(url, '/file/remote') == ''
         assert post(url, '/exit', token='auto') == 'ok'
@@ -118,9 +75,9 @@ def make_dirs(tmp_path):
     return left, right
 
 
-def test_dir_mode(tmp_path):
+def test_dir_mode(tmp_path, serve_diff, get, post):
     left, right = make_dirs(tmp_path)
-    with serve(left, right) as (proc, url):
+    with serve_diff(left, right) as (proc, url):
         assert json.loads(get(url, '/files')) == [{'name': 'added.txt', 'status': 'added'},
                                                   {'name': 'changed.txt', 'status': 'modified'},
                                                   {'name': 'sub/gone.txt', 'status': 'deleted'}]
@@ -139,9 +96,9 @@ def test_dir_mode(tmp_path):
     assert proc.wait(timeout=10) == 0
 
 
-def test_dir_save_both_sides(tmp_path):
+def test_dir_save_both_sides(tmp_path, serve_diff, post):
     left, right = make_dirs(tmp_path)
-    with serve(left, right) as (proc, url):
+    with serve_diff(left, right) as (proc, url):
         assert post(url, '/save',
                     json.dumps({'file': 'changed.txt', 'local': 'L\n', 'remote': 'R\n'}).encode(),
                     token='auto') == 'ok'
@@ -150,9 +107,9 @@ def test_dir_save_both_sides(tmp_path):
     assert (right / 'changed.txt').read_text() == 'R\n'
 
 
-def test_dir_save_keep_multiple_files(tmp_path):
+def test_dir_save_keep_multiple_files(tmp_path, serve_diff, get, post):
     left, right = make_dirs(tmp_path)
-    with serve(left, right) as (proc, url):
+    with serve_diff(left, right) as (proc, url):
         assert 'id=save-keep' in get(url, '/')
         assert post(url, '/save-keep',
                     json.dumps({'file': 'changed.txt', 'local': 'L\n', 'remote': 'R\n'}).encode(),
@@ -169,9 +126,9 @@ def test_dir_save_keep_multiple_files(tmp_path):
     assert (right / 'added.txt').read_text() == 'A2\n'
 
 
-def test_dir_save_unknown_file_rejected(tmp_path):
+def test_dir_save_unknown_file_rejected(tmp_path, serve_diff, post):
     left, right = make_dirs(tmp_path)
-    with serve(left, right) as (proc, url):
+    with serve_diff(left, right) as (proc, url):
         with pytest.raises(urllib.error.HTTPError) as excinfo:
             post(url, '/save',
                  json.dumps({'file': 'same.txt', 'local': 'x', 'remote': 'y'}).encode(),
@@ -201,9 +158,9 @@ def test_mixed_dir_and_file(tmp_path):
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='node not available')
-def test_inline_js_parses(tmp_path):
-    paths = make_files(tmp_path, old='old\n', new='new\n')
-    with serve(paths['old'], paths['new']) as (proc, url):
+def test_inline_js_parses(tmp_path, serve_diff, get, post, make_files):
+    paths = make_files(old='old\n', new='new\n')
+    with serve_diff(paths['old'], paths['new']) as (proc, url):
         script = re.findall(r'<script>(.*?)</script>', get(url, '/'), re.S)[-1]
         js = tmp_path / 'page.js'
         js.write_text(script, newline='')

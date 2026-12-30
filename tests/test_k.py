@@ -1,55 +1,17 @@
 import json
 import os
-import queue
 import re
 import shutil
 import subprocess
 import sys
-import threading
 import urllib.error
 import urllib.request
-from contextlib import contextmanager
 
 import pytest
 
 from gitwebui import k as wk
 
 PNG = bytes.fromhex('89504e470d0a1a0a') + b'\x00\x00\x00\rIHDR'  # enough for /blob plumbing
-
-
-@contextmanager
-def serve(repo, *args):
-    proc = subprocess.Popen(
-        [sys.executable, '-m', 'gitwebui.k', str(repo), *args], stdout=subprocess.PIPE, text=True,
-        env={
-            **os.environ, 'GITWEBUI_NO_BROWSER': '1', 'GIT_AUTHOR_NAME': 'A U Thor',
-            'GIT_AUTHOR_EMAIL': 'a@x', 'GIT_COMMITTER_NAME': 'C O Mitter',
-            'GIT_COMMITTER_EMAIL': 'c@x'})
-    lines = queue.Queue()
-    threading.Thread(target=lambda: [lines.put(line) for line in proc.stdout], daemon=True).start()
-    url = lines.get(timeout=60).split()[-1]
-    assert url.startswith('http://127.0.0.1:'), url
-    try:
-        yield proc, url
-    finally:
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        proc.stdout.close()
-
-
-def get(url, path):
-    return urllib.request.urlopen(url + path, timeout=5).read().decode()
-
-
-def post_action(url, body, token='bad'):
-    if token == 'auto':
-        token = re.search(r"const TOKEN = '([^']+)'", get(url, '/')).group(1)
-    req = urllib.request.Request(
-        url + '/action', data=json.dumps(body).encode(), method='POST',
-        headers={'X-Gitwebui-Token': token, 'Content-Type': 'application/json'})
-    return urllib.request.urlopen(req, timeout=5).read().decode()
 
 
 def git(repo, *args, env=None):
@@ -165,9 +127,9 @@ def test_lanes_shared_parent_not_stolen():
     assert out[2]['lanes'] == ['p', None]
 
 
-def test_endpoints(tmp_path):
+def test_endpoints(tmp_path, serve_k, get, post_action):
     repo = make_repo(tmp_path)
-    with serve(repo) as (proc, url):
+    with serve_k(repo) as (proc, url):
         commits = json.loads(get(url, '/commits'))
         assert commits[0]['subject'] == 'add pic'
         by_subj = {c['subject']: c for c in commits}
@@ -248,9 +210,9 @@ def test_endpoints(tmp_path):
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='node not available')
-def test_renderdiff_line_numbers(tmp_path):
+def test_renderdiff_line_numbers(tmp_path, serve_k, get):
     repo = make_repo(tmp_path)
-    with serve(repo) as (proc, url):
+    with serve_k(repo) as (proc, url):
         html = get(url, '/')
         script = re.findall(r'<script>(.*?)</script>', html, re.S)[-1]
         js = tmp_path / 'renderdiff.js'
@@ -273,12 +235,12 @@ def test_renderdiff_line_numbers(tmp_path):
                                                        html).group(1)}), timeout=5)
 
 
-def test_stash_actions(tmp_path):
+def test_stash_actions(tmp_path, serve_k, get, post_action):
     repo = make_repo(tmp_path)
     (repo / 'a.txt').write_text('stashed\n', newline='')
     git(repo, 'stash', 'push', '-q', '-m', 'wip')
     assert (repo / 'a.txt').read_text() == 'one\nTWO\nthree\n'
-    with serve(repo) as (proc, url):
+    with serve_k(repo) as (proc, url):
         assert 'Apply this stash' in get(url, '/')
         assert json.loads(
             post_action(url, {'action': 'stash-apply', 'name': 'stash@{0}'},
@@ -302,7 +264,7 @@ def test_stash_actions(tmp_path):
                                                   get(url, '/')).group(1)}), timeout=5)
 
 
-def test_history(tmp_path):
+def test_history(tmp_path, serve_k, get):
     repo = make_repo(tmp_path)
     git(repo, 'mv', 'a.txt', 'renamed.txt')
     git(repo, 'commit', '-q', '-m', 'rename a.txt')
@@ -312,7 +274,7 @@ def test_history(tmp_path):
     assert 'side commit' not in {c['subject'] for c in wk.list_history(repo, 'renamed.txt')}
     with pytest.raises(ValueError):
         wk.list_history(repo, '../a.txt')
-    with serve(repo) as (proc, url):
+    with serve_k(repo) as (proc, url):
         assert 'Show history of this file' in get(url, '/')
         assert {c['subject']
                 for c in json.loads(get(url, '/commits?path=a.txt'))
@@ -324,7 +286,7 @@ def test_history(tmp_path):
                                                   get(url, '/')).group(1)}), timeout=5)
 
 
-def test_blame(tmp_path):
+def test_blame(tmp_path, serve_k, get):
     repo = make_repo(tmp_path)
     root = subprocess.run(['git', 'rev-parse', 'HEAD~3'], cwd=repo, capture_output=True,
                           text=True).stdout.strip()
@@ -340,7 +302,7 @@ def test_blame(tmp_path):
         wk.blame_line(repo, main, 'a.txt', 999)
     with pytest.raises(ValueError):
         wk.blame_line(repo, main, '../a.txt', 1)
-    with serve(repo) as (proc, url):
+    with serve_k(repo) as (proc, url):
         page = get(url, '/')
         assert 'Show source' in page and '/blame/' in page and 'getLineChanges' in page
         assert 'blame-line' not in page and 'blame-parent' not in page
@@ -366,7 +328,7 @@ def test_blame(tmp_path):
                                                   get(url, '/')).group(1)}), timeout=5)
 
 
-def test_search(tmp_path):
+def test_search(tmp_path, serve_k, get):
     repo = make_repo(tmp_path)
     assert [c['subject']
             for c in wk.list_commits(repo, q='main', scope='message')] == ['main commit']
@@ -408,7 +370,7 @@ def test_search(tmp_path):
         wk.list_commits(repo, q='(')
     with pytest.raises(ValueError):
         wk.list_commits(repo, q='x', scope='bogus')
-    with serve(repo) as (proc, url):
+    with serve_k(repo) as (proc, url):
         page = get(url, '/')
         assert 'id=search-q' in page and 'id=search-up' not in page
         assert 'id=search-down' not in page  # next/prev land in step 3
@@ -433,10 +395,10 @@ def test_search(tmp_path):
                                                   get(url, '/')).group(1)}), timeout=5)
 
 
-def test_save_file_unstaged(tmp_path):
+def test_save_file_unstaged(tmp_path, serve_k, get):
     repo = make_repo(tmp_path)
     (repo / 'a.txt').write_text('edited\n', newline='')  # unstaged change
-    with serve(repo) as (proc, url):
+    with serve_k(repo) as (proc, url):
         token = re.search(r"const TOKEN = '([^']+)'", get(url, '/')).group(1)
         req = urllib.request.Request(
             url + '/save-file',
@@ -472,7 +434,7 @@ def commits_hash(repo):
                           text=True).stdout.strip()
 
 
-def test_worktree_elsewhere(tmp_path):
+def test_worktree_elsewhere(tmp_path, serve_k, get):
     # .git dir with core.worktree elsewhere (e.g. ~/gits/dotfiles): UNSTAGED reads/saves
     # must hit the worktree, not <git-dir>/<path>.
     env = {
@@ -490,7 +452,7 @@ def test_worktree_elsewhere(tmp_path):
             'git', '-c', 'commit.gpgsign=false', f'--git-dir={gitdir}', f'--work-tree={worktree}',
             *cmd], cwd=worktree, check=True, capture_output=True, env=env)
     (worktree / 'a.txt').write_text('edited\n', newline='')
-    with serve(gitdir) as (proc, url):
+    with serve_k(gitdir) as (proc, url):
         assert get(url, '/file/UNSTAGED/a.txt?side=commit') == 'edited\n'
         token = re.search(r"const TOKEN = '([^']+)'", get(url, '/')).group(1)
         req = urllib.request.Request(
@@ -548,7 +510,7 @@ def test_branches_and_tags(tmp_path):
         wk.tag_detail(repo, 'nope')
 
 
-def test_detached_head_label(tmp_path):
+def test_detached_head_label(tmp_path, get):
     repo = make_repo(tmp_path)
     git(repo, 'checkout', '-q', '--detach', 'HEAD~1')  # commit no branch points at
     labels = wk._ref_labels(repo)
@@ -573,9 +535,9 @@ def test_pseudo_order_and_parent(tmp_path):
     assert commits[0]['hash'] == 'UNSTAGED' and commits[0]['parents'] == [commits[1]['hash']]
 
 
-def test_monaco_options(tmp_path):
+def test_monaco_options(tmp_path, serve_k, get):
     repo = make_repo(tmp_path)
-    with serve(repo) as (proc, url):
+    with serve_k(repo) as (proc, url):
         page = get(url, '/')
         for opt in ('opt-context', 'opt-ignore', 'opt-word', 'opt-inter', 'opt-minimap',
                     'opt-sticky'):
@@ -619,9 +581,9 @@ def test_monaco_options(tmp_path):
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='node not available')
-def test_inline_js_parses(tmp_path):
+def test_inline_js_parses(tmp_path, serve_k, get):
     repo = make_repo(tmp_path)
-    with serve(repo) as (proc, url):
+    with serve_k(repo) as (proc, url):
         html = get(url, '/')
         script = re.findall(r'<script>(.*?)</script>', html, re.S)[-1]
         js = tmp_path / 'page.js'
@@ -634,7 +596,7 @@ def test_inline_js_parses(tmp_path):
                                                   get(url, '/')).group(1)}), timeout=5)
 
 
-def test_cli_revs_and_select(tmp_path):
+def test_cli_revs_and_select(tmp_path, serve_k, get):
     repo = make_repo(tmp_path)
     assert {c['subject']
             for c in wk.list_commits(repo, revs=['HEAD~2..HEAD'])
@@ -644,7 +606,7 @@ def test_cli_revs_and_select(tmp_path):
     assert wk._valid_revs(repo, ['HEAD..deadbeef']) is False
     tip = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=repo, capture_output=True,
                          text=True).stdout.strip()
-    with serve(repo, '--select-commit', tip) as (proc, url):
+    with serve_k(repo, '--select-commit', tip) as (proc, url):
         page = get(url, '/')
         expected = (f'let commits = [], byHash = {{}}, children = {{}}, '
                     f'branches = [], selected = "{tip}"')
