@@ -594,6 +594,12 @@ def test_monaco_options(tmp_path):
         assert "fetch('/settings')" in page  # settings persisted server-side, not localStorage
         assert 'localStorage' not in page
         assert "id=opt-all" in page and "bind('opt-all', 'all')" in page  # persisted via opts
+        assert 'id=hdiv' in page and 'id=vdiv' in page  # resizable commits/files panes
+        assert 'commitsPct: 45' in page and 'filesPct: 33' in page  # sizes in opts
+        assert 'applyPanes()' in page and 'dragPane(' in page
+        assert 'touch-action:none' in page  # else touch drags scroll instead of resizing
+        assert "dragPane($('vdiv'), document.querySelector('.bottom'), 'filesPct', 15, 70, true)" in page  # noqa: E501
+        assert "dragPane($('hdiv'), document.querySelector('main'), 'commitsPct', 15, 80, false)" in page  # noqa: E501
         token = re.search(r"const TOKEN = '([^']+)'", page).group(1)
         before = json.loads(get(url, '/settings'))
 

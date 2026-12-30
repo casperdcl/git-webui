@@ -503,14 +503,15 @@ def is_binary(data):
 HTML = '''<!doctype html><title>git-webui-k</title><!-- # noqa: E501 -->
 <meta charset=utf-8>
 <style>[hidden]{display:none!important}:root{color-scheme:light dark}body{margin:0;font:14px system-ui;background:var(--bg,#fff);color:var(--fg,#111)}@media(prefers-color-scheme:dark){:root{--bg:#1e1e1e;--fg:#d4d4d4}}header{display:flex;gap:8px;padding:8px;align-items:center;flex-wrap:wrap}
-main{display:flex;flex-direction:column;height:calc(100vh - 52px)}#commits{overflow:auto;border-bottom:1px solid #999;max-height:45%}
+main{display:flex;flex-direction:column;height:calc(100vh - 52px)}#commits{overflow:auto;border-bottom:1px solid #999;min-height:0}
+#hdiv{height:5px;cursor:row-resize;flex:0 0 auto;background:var(--pane,#eee);touch-action:none}#vdiv{width:5px;cursor:col-resize;flex:0 0 auto;background:var(--pane,#eee);touch-action:none}
 #rows{position:relative}#commits .row{display:flex;align-items:center;gap:5px;padding:0 6px 0 var(--gw,20px);height:24px;box-sizing:border-box;border-bottom:1px solid #9993;cursor:pointer;min-width:0}#commits .row.sel{background:#4da6ff55}#commits .row:hover{background:#8882}
 #commits .subject{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #commits .who{margin-left:auto;flex-shrink:0;text-align:right;padding-left:12px;opacity:.85}#commits .date{flex-shrink:0;text-align:right;padding-left:12px;min-width:10ch;font-variant-numeric:tabular-nums;opacity:.85}
 .ref{display:inline-block;padding:0 5px;margin-right:4px;border:1px solid currentColor;border-radius:8px;font-size:11px;font-weight:700}
 .ref-branch{color:#2e9e44}.ref-remote{color:#36c}.ref-tag{color:#d80}.ref-stash{color:#888}.ref-head{color:#c0c;background:#8882}
 #commits .ref{font-weight:700}
-.bottom{display:flex;flex:1;min-height:0}#left{flex:2;display:flex;flex-direction:column;border-right:1px solid #999;min-height:0;min-width:0}
+.bottom{display:flex;flex:1;min-height:0}#left{flex:1 1 auto;display:flex;flex-direction:column;border-right:1px solid #999;min-height:0;min-width:0}
 #right{flex:1;overflow:auto;min-height:0}#chead{padding:6px 10px;border-bottom:1px solid #999;white-space:pre-wrap;word-break:break-word}
 #chead .meta{font-size:12px;opacity:.8}#chead a{cursor:pointer;text-decoration:underline}
 #diffwrap{flex:1;overflow:auto;font:12px/1.5 ui-monospace,monospace;padding:6px 10px}
@@ -540,10 +541,12 @@ input:disabled,select:disabled{opacity:.4}
 <span id=status></span></header>
 <main>
 <div id=commits><div id=rows></div></div>
+<div id=hdiv></div>
 <div class=bottom>
 <div id=left><div id=chead></div><div id=diffwrap class=wrap><pre id=diff></pre></div>
 <div id=monaco hidden></div>
 <div id=imgs hidden></div></div>
+<div id=vdiv></div>
 <div id=right><ul id=files></ul></div>
 </div></main>
 <div id=menu hidden></div>
@@ -556,7 +559,10 @@ const short = h => h.slice(0, 7);
 const PSEUDO_JS = {STAGED: 1, UNSTAGED: 1};
 let commits = [], byHash = {}, children = {}, branches = [], selected = __SELECT__, historyPath = __HISTORY__, detail = null, currentFile = null, diffEditor = null, monacoReady = null;
 const opts = {context: 3, ignore: false, word: false, inter: 0,
-  minimap: false, sticky: false, all: __ALL__};
+  minimap: false, sticky: false, all: __ALL__, commitsPct: 45, filesPct: 33};
+const applyPanes = () => {
+  $('commits').style.flex = `0 0 ${opts.commitsPct}%`;
+  $('right').style.flex = `0 0 ${opts.filesPct}%`; };
 const saveSettings = async () => {
   const res = await fetch('/settings', {method: 'POST', headers: {'X-Gitwebui-Token': TOKEN,
     'Content-Type': 'application/json'}, body: JSON.stringify(opts)});
@@ -796,8 +802,19 @@ bind('opt-ignore', 'ignore'); bind('opt-word', 'word'); bind('opt-inter', 'inter
 bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky'); bind('opt-all', 'all');
 const syncControls = () => { for (const [el, key] of BINDINGS) {
     el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key]; }
-  applyOptions(); };
+  applyOptions(); applyPanes(); };
 fetch('/settings').then(r => r.json()).then(s => { Object.assign(opts, s); if (__ALL__) opts.all = true; syncControls(); }).catch(() => {});
+applyPanes();
+const dragPane = (div, parent, key, min, max, fromEnd) => {
+  div.onpointerdown = e => { div.setPointerCapture(e.pointerId);
+    const move = ev => { const r = parent.getBoundingClientRect();
+      opts[key] = Math.min(max, Math.max(min, Math.round(100 * (fromEnd ? r.right - ev.clientX : ev.clientY - r.top) / (fromEnd ? r.width : r.height))));
+      applyPanes(); };
+    div.onpointermove = move;
+    const stop = () => { div.onpointermove = null; };
+    div.onpointerup = stop; div.onpointercancel = stop; }; };
+dragPane($('hdiv'), document.querySelector('main'), 'commitsPct', 15, 80, false);  // <main> has no id: $('main') is null
+dragPane($('vdiv'), document.querySelector('.bottom'), 'filesPct', 15, 70, true);  // right pane: measure from the right edge
 document.getElementById('save-settings').onclick = saveSettings;
 function openRefMenu(x, y, name, kind, isHead) {  // gitk head menu: branch ops only; tags: delete/copy
   const m = $('menu');
