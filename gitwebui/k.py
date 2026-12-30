@@ -10,14 +10,11 @@ import re
 import secrets
 import subprocess
 import sys
-import threading
-import time
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .util import (BaseHandler, bind_server, ensure_monaco, guess_lang, load_settings, monaco_urls,
-                   open_browser, read_json_body, run_git, save_settings, serve_vs,
-                   start_idle_watch, verify_rev, write_atomic)
+from .util import (BaseHandler, ensure_monaco, guess_lang, monaco_urls, read_json_body, run_git,
+                   run_server, serve_vs, verify_rev, write_atomic)
 
 IMAGE_TYPES = {
     '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
@@ -972,27 +969,20 @@ def main():
     token = secrets.token_urlsafe(16)
     vs_dir = ensure_monaco()
     monaco_src, monaco_path = monaco_urls(vs_dir)
-    last_ping = None
 
     class Handler(BaseHandler):
         def do_GET(self):
-            nonlocal last_ping
             parsed = urlparse(self.path)
             path, query = parsed.path, parse_qs(parsed.query)
             if path == '/':
-                self.send_response(200)
-                self.send_header('Content-Type', 'text/html; charset=utf-8')
-                self.end_headers()
-                self.wfile.write(
-                    HTML.replace('__TOKEN__', token).replace(
-                        '__SELECT__', _json_for_html(initial_select)).replace(
-                            '__HISTORY__',
-                            _json_for_html(pathspec[0] if pathspec else None)).replace(
-                                '__ALL__', json.dumps(args.all_)).replace(
-                                    '__MONACO_SRC__',
-                                    monaco_src).replace('__MONACO_PATH__', monaco_path).encode())
+                self.send_page(
+                    HTML, {
+                        '__TOKEN__': token, '__SELECT__': _json_for_html(initial_select),
+                        '__HISTORY__': _json_for_html(pathspec[0] if pathspec else None),
+                        '__ALL__': json.dumps(args.all_), '__MONACO_SRC__': monaco_src,
+                        '__MONACO_PATH__': monaco_path})
             elif path == '/settings':
-                self.send_json(load_settings('gitwebui-k'))
+                self.handle_settings_get('gitwebui-k')
             elif path == '/commits':
                 if 'path' in query:
                     try:
@@ -1124,22 +1114,16 @@ def main():
             elif (vs := serve_vs(vs_dir, path)):
                 self.send_bytes(*vs)
             elif path == '/ping':
-                last_ping = time.time()
-                self.send_text('ok')
+                self.handle_ping()
             else:
                 self.send_text('not found', 404)
 
         def do_POST(self):
-            if self.headers.get('X-Gitwebui-Token') != token:
-                self.send_text('forbidden', 403)
+            if not self.require_token(token):
                 return
             if self.path == '/settings':
-                try:
-                    save_settings('gitwebui-k', read_json_body(self))
-                except (KeyError, ValueError, TypeError):
-                    self.send_text('bad request', 400)
-                    return
-                self.send_json({'ok': True})
+                if self.handle_settings_post('gitwebui-k'):
+                    self.send_json({'ok': True})
                 return
             if self.path == '/save-file':  # UNSTAGED worktree edits only
                 try:
@@ -1159,8 +1143,7 @@ def main():
                 self.send_json({'ok': True})
                 return
             if self.path == '/exit':
-                self.send_text('ok')
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                self.handle_exit()
                 return
             if self.path != '/action':
                 self.send_text('not found', 404)
@@ -1243,16 +1226,7 @@ def main():
             except RuntimeError as e:
                 self.send_json({'ok': False, 'error': str(e)})  # stay up: conflict etc.
 
-    server = bind_server(Handler)
-    url = f'http://127.0.0.1:{server.server_address[1]}/'
-    print(f'git-webui-k: {repo} at {url}', flush=True)
-    open_browser(url)
-    threading.Thread(target=start_idle_watch, args=(server, lambda: last_ping),
-                     daemon=True).start()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("Ctrl+C")
+    run_server(Handler, 'git-webui-k: {repo} at {url}', repo=repo)
     return 0
 
 

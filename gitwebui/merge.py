@@ -5,16 +5,12 @@ Usage:
 """
 import difflib
 import html
-import json
 import secrets
 import sys
-import threading
-import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .util import (BaseHandler, bind_server, ensure_monaco, guess_lang, load_settings, monaco_urls,
-                   open_browser, read, read_json_body, save_settings, serve_vs, start_idle_watch,
+from .util import (BaseHandler, ensure_monaco, guess_lang, monaco_urls, read, run_server, serve_vs,
                    write_atomic)
 
 HTML = '''<!doctype html><title>git-webui-merge</title><!-- # noqa: E501 -->
@@ -202,7 +198,6 @@ def main():
     texts['merged'] = auto_merge(texts['base'], texts['local'], texts['remote'])
     lang = guess_lang(paths['merged'], texts['merged'])
     anchor = paths['merged']
-    last_ping = None  # idle-exit only after the page has pinged once
     saved = False
     token = secrets.token_urlsafe(16)
     vs_dir = ensure_monaco()
@@ -210,18 +205,14 @@ def main():
 
     class Handler(BaseHandler):
         def do_GET(self):
-            nonlocal last_ping
             if self.path == '/settings':
-                self.send_text(json.dumps(load_settings('gitwebui-merge')))
+                self.handle_settings_get('gitwebui-merge')
             elif self.path == '/':
-                self.send_response(200)
-                self.send_header('Content-Type', 'text/html; charset=utf-8')
-                self.end_headers()
-                self.wfile.write(
-                    HTML.replace('__TOKEN__', token).replace('__MONACO_SRC__', monaco_src).replace(
-                        '__MONACO_PATH__',
-                        monaco_path).replace('__FILENAME__',
-                                             html.escape(paths['merged'].name)).encode())
+                self.send_page(
+                    HTML, {
+                        '__TOKEN__': token, '__MONACO_SRC__': monaco_src,
+                        '__MONACO_PATH__': monaco_path, '__FILENAME__': html.escape(
+                            paths['merged'].name)})
             elif self.path.startswith('/file/') and self.path[6:] in texts:
                 self.send_text(texts[self.path[6:]])
             elif (vs := serve_vs(vs_dir, urlparse(self.path).path)):
@@ -229,23 +220,17 @@ def main():
             elif self.path == '/lang':
                 self.send_text(lang)
             elif self.path == '/ping':
-                last_ping = time.time()
-                self.send_text('ok')
+                self.handle_ping()
             else:
                 self.send_text('not found', 404)
 
         def do_POST(self):
             nonlocal saved
-            if self.headers.get('X-Gitwebui-Token') != token:
-                self.send_text('forbidden', 403)
+            if not self.require_token(token):
                 return
             if self.path == '/settings':
-                try:
-                    save_settings('gitwebui-merge', read_json_body(self))
-                except (KeyError, ValueError, TypeError):
-                    self.send_text('bad request', 400)
-                    return
-                self.send_text('ok')
+                if self.handle_settings_post('gitwebui-merge'):
+                    self.send_text('ok')
                 return
             if self.path == '/save':
                 try:
@@ -269,23 +254,13 @@ def main():
                     return
                 saved = True
                 self.send_text('ok')
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                self.shutdown_server()
             elif self.path == '/exit':
-                self.send_text('ok')
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                self.handle_exit()
             else:
                 self.send_text('not found', 404)
 
-    server = bind_server(Handler)
-    url = f'http://127.0.0.1:{server.server_address[1]}/'
-    print(f'git-webui-merge: {anchor} — merge at {url}', flush=True)
-    open_browser(url)
-    threading.Thread(target=start_idle_watch, args=(server, lambda: last_ping),
-                     daemon=True).start()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("Ctrl+C")
+    run_server(Handler, 'git-webui-merge: {anchor} — merge at {url}', anchor=anchor)
     return 0 if saved else 1
 
 

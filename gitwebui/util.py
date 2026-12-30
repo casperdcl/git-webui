@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -197,6 +198,42 @@ class BaseHandler(BaseHTTPRequestHandler):
     def send_json(self, obj, status=200):
         self.send_bytes(json.dumps(obj).encode(), 'application/json; charset=utf-8', status)
 
+    def send_page(self, html, replacements):
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.end_headers()
+        for placeholder, value in replacements.items():
+            html = html.replace(placeholder, value)
+        self.wfile.write(html.encode())
+
+    def shutdown_server(self):
+        threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+    def require_token(self, token):
+        if self.headers.get('X-Gitwebui-Token') != token:
+            self.send_text('forbidden', 403)
+            return False
+        return True
+
+    def handle_settings_get(self, app):
+        self.send_json(load_settings(app))
+
+    def handle_settings_post(self, app):
+        try:
+            save_settings(app, read_json_body(self))
+        except (KeyError, ValueError, TypeError):
+            self.send_text('bad request', 400)
+            return False
+        return True
+
+    def handle_ping(self):
+        self.server.last_ping = time.time()
+        self.send_text('ok')
+
+    def handle_exit(self):
+        self.send_text('ok')
+        self.shutdown_server()
+
 
 def serve_vs(vs_dir, path):
     """(data, content_type) for a cached Monaco file under /vs/, else None."""
@@ -234,6 +271,22 @@ def start_idle_watch(server, last_ping):
             break
         time.sleep(1)
     server.shutdown()
+
+
+def run_server(handler_class, label, **fmt):
+    """Bind, announce, open the browser, idle-watch, and serve until shutdown."""
+    server = bind_server(handler_class)
+    server.last_ping = None  # idle-exit only after the page has pinged once
+    url = f'http://127.0.0.1:{server.server_address[1]}/'
+    print(label.format(url=url, **fmt), flush=True)
+    open_browser(url)
+    threading.Thread(target=start_idle_watch, args=(server, lambda: server.last_ping),
+                     daemon=True).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print('Ctrl+C')
+    return server
 
 
 def run_git(repo, *args, check=True, text=True):

@@ -9,13 +9,10 @@ import os
 import secrets
 import sys
 import tempfile
-import threading
-import time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from .util import (BaseHandler, bind_server, ensure_monaco, guess_lang, load_settings, monaco_urls,
-                   open_browser, read, read_json_body, save_settings, serve_vs, start_idle_watch)
+from .util import BaseHandler, ensure_monaco, guess_lang, monaco_urls, read, run_server, serve_vs
 
 HTML = '''<!doctype html><title>git-webui-diff</title><!-- # noqa: E501 -->
 <meta charset=utf-8>
@@ -158,24 +155,19 @@ def main():
             print(f'git-webui-diff: {e}', file=sys.stderr)
             return 2
         anchor, lang = paths['remote'], guess_lang(paths['remote'], texts['remote'])
-    last_ping = None  # idle-exit only after the page has pinged once
     token = secrets.token_urlsafe(16)
     vs_dir = ensure_monaco()
     monaco_src, monaco_path = monaco_urls(vs_dir)
 
     class Handler(BaseHandler):
         def do_GET(self):
-            nonlocal last_ping
             if self.path == '/settings':
-                self.send_text(json.dumps(load_settings('gitwebui-diff')))
+                self.handle_settings_get('gitwebui-diff')
             elif self.path == '/':
-                self.send_response(200)
-                self.send_header('Content-Type', 'text/html; charset=utf-8')
-                self.end_headers()
-                self.wfile.write(
-                    HTML.replace('__MODE__', mode).replace('__TOKEN__', token).replace(
-                        '__MONACO_SRC__', monaco_src).replace('__MONACO_PATH__',
-                                                              monaco_path).encode())
+                self.send_page(
+                    HTML, {
+                        '__MODE__': mode, '__TOKEN__': token, '__MONACO_SRC__': monaco_src,
+                        '__MONACO_PATH__': monaco_path})
             elif mode == 'dir' and self.path == '/files':
                 self.send_text(
                     json.dumps([{
@@ -201,22 +193,16 @@ def main():
                 else:
                     self.send_text('not found', 404)
             elif self.path == '/ping':
-                last_ping = time.time()
-                self.send_text('ok')
+                self.handle_ping()
             else:
                 self.send_text('not found', 404)
 
         def do_POST(self):
-            if self.headers.get('X-Gitwebui-Token') != token:
-                self.send_text('forbidden', 403)
+            if not self.require_token(token):
                 return
             if self.path == '/settings':
-                try:
-                    save_settings('gitwebui-diff', read_json_body(self))
-                except (KeyError, ValueError, TypeError):
-                    self.send_text('bad request', 400)
-                    return
-                self.send_text('ok')
+                if self.handle_settings_post('gitwebui-diff'):
+                    self.send_text('ok')
                 return
             if self.path in ('/save', '/save-keep'):
                 try:
@@ -276,23 +262,13 @@ def main():
                         files[payload['file']][name] = payload[name]
                 self.send_text('ok')
                 if self.path == '/save':  # /save-keep stays up for further files
-                    threading.Thread(target=self.server.shutdown, daemon=True).start()
+                    self.shutdown_server()
             elif self.path == '/exit':
-                self.send_text('ok')
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                self.handle_exit()
             else:
                 self.send_text('not found', 404)
 
-    server = bind_server(Handler)
-    url = f'http://127.0.0.1:{server.server_address[1]}/'
-    print(f'git-webui-diff: {anchor} — diff at {url}', flush=True)
-    open_browser(url)
-    threading.Thread(target=start_idle_watch, args=(server, lambda: last_ping),
-                     daemon=True).start()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("Ctrl+C")
+    run_server(Handler, 'git-webui-diff: {anchor} — diff at {url}', anchor=anchor)
     return 0  # difftool: exiting without saving is not a failure
 
 
