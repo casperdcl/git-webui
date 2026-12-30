@@ -119,15 +119,21 @@ const opts = {view: 'side', hide: false, context: 3, wrap: false, minimap: false
 
 
 def has_markers(text):
-    # require a real marker block (open, separator, close), not a lone '=======' line
-    kinds = [
-        line[:7] for line in text.splitlines()
-        if line[:7] in ('<<<<<<<', '=======', '>>>>>>>',
-                        '|||||||') and (len(line) == 7 or line[7] in ' \t')]
-    return any(
-        kinds.index(open_) < kinds.index(sep) < kinds.index('>>>>>>>')
-        for open_, sep in (('<<<<<<<', '======='), ('<<<<<<<', '|||||||'))
-        if open_ in kinds and sep in kinds and '>>>>>>>' in kinds)
+    # require a real marker block (open, separator, close) in order, not a lone '=======' line
+    state = 0  # 0: none, 1: open seen, 2: separator seen
+    for line in text.splitlines():
+        if line[:7] not in ('<<<<<<<', '=======', '>>>>>>>',
+                            '|||||||') or (len(line) != 7 and line[7] not in ' \t'):
+            continue
+        if line[:7] == '<<<<<<<':
+            state = 1
+        elif line[:7] in ('=======', '|||||||') and state == 1:
+            state = 2
+        elif line[:7] == '>>>>>>>':
+            if state == 2:
+                return True
+            state = 0
+    return False
 
 
 def auto_merge(base, local, remote):

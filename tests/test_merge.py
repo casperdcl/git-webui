@@ -122,7 +122,9 @@ def test_auto_merge(base, local, remote, expected):
 @pytest.mark.parametrize('text,expected', [
     ('<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> side\n', True),
     ('<<<<<<< HEAD\n||||||| base\nx\n=======\ny\n>>>>>>> side\n', True), ('||||||| base\n', False),
-    ('=======\n', False), ('a ======= b\n', False), ('========\n', False), ('x\n', False)])
+    ('=======\n', False), ('a ======= b\n', False), ('========\n', False), ('x\n', False),
+    ('>>>>>>> stray\n<<<<<<< a\nx\n=======\ny\n>>>>>>> b\n', True),
+    ('<<<<<<< a\nx\n>>>>>>> b\n=======\ny\n>>>>>>> c\n', False)])
 def test_has_markers(text, expected):
     assert wm.has_markers(text) is expected
 
