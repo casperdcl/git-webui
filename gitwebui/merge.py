@@ -12,9 +12,9 @@ import threading
 import time
 from pathlib import Path
 
-from .util import (MONACO_VERSION, BaseHandler, bind_server, ensure_monaco, guess_lang,
-                   load_settings, open_browser, read, read_json_body, save_settings, serve_vs,
-                   start_idle_watch, write_atomic)
+from .util import (BaseHandler, bind_server, ensure_monaco, guess_lang, load_settings, monaco_urls,
+                   open_browser, read, read_json_body, save_settings, serve_vs, start_idle_watch,
+                   write_atomic)
 
 HTML = '''<!doctype html><title>git-webui-merge</title><!-- # noqa: E501 -->
 <meta charset=utf-8>
@@ -205,12 +205,7 @@ def main():
     saved = False
     token = secrets.token_urlsafe(16)
     vs_dir = ensure_monaco()
-    if vs_dir:  # serve Monaco from the local cache; CDN only if the download failed
-        monaco_src, monaco_path = '/vs/loader.js', '/vs'
-    else:
-        monaco_src = (f'https://cdn.jsdelivr.net/npm/monaco-editor@{MONACO_VERSION}'
-                      '/min/vs/loader.js')
-        monaco_path = f'https://cdn.jsdelivr.net/npm/monaco-editor@{MONACO_VERSION}/min/vs'
+    monaco_src, monaco_path = monaco_urls(vs_dir)
 
     class Handler(BaseHandler):
         def do_GET(self):

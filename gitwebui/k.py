@@ -15,8 +15,8 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .util import (MONACO_VERSION, BaseHandler, bind_server, ensure_monaco, guess_lang,
-                   load_settings, open_browser, read_json_body, run_git, save_settings, serve_vs,
+from .util import (BaseHandler, bind_server, ensure_monaco, guess_lang, load_settings, monaco_urls,
+                   open_browser, read_json_body, run_git, save_settings, serve_vs,
                    start_idle_watch, verify_rev, write_atomic)
 
 IMAGE_TYPES = {
@@ -971,12 +971,7 @@ def main():
         return 2
     token = secrets.token_urlsafe(16)
     vs_dir = ensure_monaco()
-    if vs_dir:
-        monaco_src, monaco_path = '/vs/loader.js', '/vs'
-    else:
-        monaco_src = (f'https://cdn.jsdelivr.net/npm/monaco-editor@{MONACO_VERSION}'
-                      '/min/vs/loader.js')
-        monaco_path = f'https://cdn.jsdelivr.net/npm/monaco-editor@{MONACO_VERSION}/min/vs'
+    monaco_src, monaco_path = monaco_urls(vs_dir)
     last_ping = None
 
     class Handler(BaseHandler):

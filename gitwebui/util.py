@@ -141,6 +141,14 @@ def ensure_monaco():
     return dest
 
 
+def monaco_urls(vs_dir):
+    # local cache when present; CDN only if the download failed
+    if vs_dir:
+        return '/vs/loader.js', '/vs'
+    return (f'https://cdn.jsdelivr.net/npm/monaco-editor@{MONACO_VERSION}/min/vs/loader.js',
+            f'https://cdn.jsdelivr.net/npm/monaco-editor@{MONACO_VERSION}/min/vs')
+
+
 def read(path):
     p = Path(path)
     data = p.read_bytes() if p.is_file() else b''
