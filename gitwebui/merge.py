@@ -6,17 +6,15 @@ Usage:
 import difflib
 import html
 import json
-import os
 import secrets
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
 
 from .util import (MONACO_VERSION, BaseHandler, bind_server, ensure_monaco, guess_lang,
                    load_settings, open_browser, read, read_json_body, save_settings, serve_vs,
-                   start_idle_watch)
+                   start_idle_watch, write_atomic)
 
 HTML = '''<!doctype html><title>git-webui-merge</title><!-- # noqa: E501 -->
 <meta charset=utf-8>
@@ -268,18 +266,9 @@ def main():
                 if has_markers(body.decode('utf-8', errors='replace')):
                     self.send_text('conflict markers remain', 409)  # keep server up for a fix
                     return
-                target = paths['merged']
-                tmp = None
                 try:  # atomic: never leave a half-written merged file
-                    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=target.name + '.',
-                                               suffix='.tmp')
-                    with os.fdopen(fd, 'wb') as fh:
-                        fh.write(body)
-                    os.replace(tmp, target)
-                    tmp = None
+                    write_atomic(paths['merged'], body)
                 except OSError:
-                    if tmp:
-                        os.unlink(tmp)
                     self.send_text('save failed', 500)
                     return
                 saved = True

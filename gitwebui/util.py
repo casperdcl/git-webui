@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -30,10 +31,22 @@ def load_settings(app):
         return {}
 
 
-def save_settings(app, data):
-    path = settings_path(app)
+def write_atomic(path, data):
+    """Write bytes via a temp file in the same directory, then os.replace."""
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data))
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'wb') as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def save_settings(app, data):
+    write_atomic(settings_path(app), json.dumps(data).encode())
 
 
 class _Server(ThreadingHTTPServer):

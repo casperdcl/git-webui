@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .util import (MONACO_VERSION, BaseHandler, bind_server, ensure_monaco, guess_lang,
                    load_settings, open_browser, read_json_body, run_git, save_settings, serve_vs,
-                   start_idle_watch, verify_rev)
+                   start_idle_watch, verify_rev, write_atomic)
 
 IMAGE_TYPES = {
     '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
@@ -1145,8 +1145,11 @@ def main():
                 except (KeyError, ValueError, TypeError):
                     self.send_text('bad request', 400)
                     return
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(body['content'], encoding='utf-8', newline='')
+                try:
+                    write_atomic(target, body['content'].encode('utf-8'))
+                except OSError:
+                    self.send_text('save failed', 500)
+                    return
                 self.send_json({'ok': True})
                 return
             if self.path == '/exit':
