@@ -1,8 +1,17 @@
 # git-webui
 
-Browser-based tools (intended for termux, but also works on linux/mac/win).
+[![Py-Versions](https://img.shields.io/pypi/pyversions/git-webui.svg?logo=python&logoColor=white)](https://pypi.org/project/git-webui)
+[![PyPI](https://img.shields.io/pypi/v/git-webui.svg?logo=PyPI&logoColor=white)](https://pypi.org/project/git-webui)
+[![CI](https://github.com/casperdcl/git-webui/actions/workflows/test.yml/badge.svg)](https://github.com/casperdcl/git-webui/actions/workflows/test.yml)
+[![lint](https://results.pre-commit.ci/badge/github/casperdcl/git-webui/main.svg)](https://results.pre-commit.ci/latest/github/casperdcl/git-webui/main)
+[![licence](https://img.shields.io/pypi/l/git-webui.svg?color=purple&logo=SPDX)](https://raw.githubusercontent.com/casperdcl/git-webui/main/LICENCE)
+[![sponsor](https://img.shields.io/badge/sponsor-FOSS-dc10ff.svg?logo=Contactless%20Payment)](https://cdcl.ml/sponsor)
+
+Browser-based tools.
 
 - runs on <http://127.0.0.1:44884> (no server, no build step)
+  + works with [SSH port forwarding](https://man.openbsd.org/ssh#L)
+  + works on [Termux](https://termux.dev)
 - editor: [Monaco](https://microsoft.github.io/monaco-editor/) is cached [from `npm`](https://www.npmjs.com/package/monaco-editor) at runtime
 
 ## k
@@ -72,3 +81,5 @@ pre-commit install
 pip install -e .
 pre-commit run --all-files
 ```
+
+[![hits](https://cgi.cdcl.ml/hits?q=git-webui&a=hidden)](https://cgi.cdcl.ml/hits?q=git-webui&a=plot&r=https://github.com/casperdcl/git-webui&style=social)
