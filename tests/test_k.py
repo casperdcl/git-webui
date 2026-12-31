@@ -560,8 +560,12 @@ def test_monaco_options(tmp_path, serve_k, get):
         assert 'commitsPct: 45' in page and 'filesPct: 33' in page  # sizes in opts
         assert 'applyPanes()' in page and 'dragPane(' in page
         assert 'touch-action:none' in page  # else touch drags scroll instead of resizing
-        assert "dragPane($('vdiv'), document.querySelector('.bottom'), 'filesPct', 15, 70, true)" in page  # noqa: E501
-        assert "dragPane($('hdiv'), document.querySelector('main'), 'commitsPct', 15, 80, false)" in page  # noqa: E501
+        assert ("dragPane($('vdiv'), document.querySelector('.bottom'),"
+                " 'filesPct', 15, 70, true)") in page
+        assert ("dragPane($('hdiv'), document.querySelector('main'),"
+                " 'commitsPct', 15, 80, false)") in page
+        assert 'settingsReady' in page and 'dirty.has(k)' in page, ("fetch must not clobber"
+                                                                    " pre-load drags/edits")
         token = re.search(r"const TOKEN = '([^']+)'", page).group(1)
         before = json.loads(get(url, '/settings'))
 

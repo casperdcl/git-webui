@@ -191,16 +191,17 @@ const editorOpts = () => ({automaticLayout: true, wordWrap: __WORD_WRAP__,
     suggestions: {showStatusBar: false}});'''
 
 SETTINGS_CORE_JS = '''// # noqa: E501
-const BINDINGS = [];
+const BINDINGS = [], dirty = new Set();  // user edits before /settings lands must not be clobbered
 const bind = (id, key, parse = v => v) => { const el = __EL__; BINDINGS.push([el, key]);
   el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key];
-  el.onchange = () => { opts[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
+  el.onchange = () => { dirty.add(key); opts[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
     applyOptions();__BIND_EXTRA__}; };
 const syncControls = () => { for (const [el, key] of BINDINGS) {
     el.value = opts[key]; if (el.type === 'checkbox') el.checked = !!opts[key]; }
   applyOptions();__SYNC_EXTRA__};
 fetch('/settings').then(r => r.json()).then(s => {
-  Object.assign(opts, s);__FETCH_EXTRA__syncControls(); }).catch(() => {});'''
+  for (const [k, v] of Object.entries(s)) if (!dirty.has(k)) opts[k] = v;__FETCH_EXTRA__syncControls();
+}).catch(() => syncControls());  // keep defaults, but still mark settings as loaded'''
 
 HIDE_UNCHANGED_JS = (
     'hideUnchangedRegions: {enabled: __HIDE_ENABLED__, contextLineCount: opts.context, '

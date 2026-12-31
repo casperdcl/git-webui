@@ -557,6 +557,7 @@ const PSEUDO_JS = {STAGED: 1, UNSTAGED: 1};
 let commits = [], byHash = {}, children = {}, branches = [], selected = __SELECT__, historyPath = __HISTORY__, detail = null, currentFile = null, diffEditor = null, monacoReady = null;
 const opts = {context: 3, ignore: false, word: false, inter: 0,
   minimap: false, sticky: false, all: __ALL__, commitsPct: 45, filesPct: 33};
+let settingsReady = false;  // drags before /settings lands would be overwritten by the fetch
 const applyPanes = () => {
   $('commits').style.flex = `0 0 ${opts.commitsPct}%`;
   $('right').style.flex = `0 0 ${opts.filesPct}%`; };
@@ -786,7 +787,7 @@ bind('opt-ignore', 'ignore'); bind('opt-word', 'word'); bind('opt-inter', 'inter
 bind('opt-minimap', 'minimap'); bind('opt-sticky', 'sticky'); bind('opt-all', 'all');
 applyPanes();
 const dragPane = (div, parent, key, min, max, fromEnd) => {
-  div.onpointerdown = e => { div.setPointerCapture(e.pointerId);
+  div.onpointerdown = e => { if (!settingsReady) return; div.setPointerCapture(e.pointerId);
     const move = ev => { const r = parent.getBoundingClientRect();
       opts[key] = Math.min(max, Math.max(min, Math.round(100 * (fromEnd ? r.right - ev.clientX : ev.clientY - r.top) / (fromEnd ? r.width : r.height))));
       applyPanes(); };
@@ -973,7 +974,7 @@ def main():
                             "\n    if (['context', 'ignore', 'word', 'inter'].includes(key) "
                             "&& $('monaco').hidden) showFullDiff();"
                             "\n    if (key === 'all') refresh(); "),
-                        '__SYNC_EXTRA__': ' applyPanes();',
+                        '__SYNC_EXTRA__': ' settingsReady = true; applyPanes();',
                         '__FETCH_EXTRA__': ' if (__ALL__) opts.all = true; '})
             elif path == '/settings':
                 self.handle_settings_get('gitwebui-k')
