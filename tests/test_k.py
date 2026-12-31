@@ -311,6 +311,7 @@ def test_blame(tmp_path, serve_k, get):
         assert "'old' in span.dataset" in page  # dataset keys drop the data- prefix
         assert "contextMenuGroupId: 'navigation'" in page and '_sourceBound' not in page
         assert "scrollIntoView({block: 'center'})" in page  # scrolls to the blamed line
+        assert 'if (loc) scrollRow(hash)' in page  # 'Show source' scrolls to row (if off-screen)
         assert 'revealLineInCenter' not in page  # no Monaco open on 'Show source'
         assert json.loads(get(url, f'/blame/{main}/a.txt?line=2'))['hash'] == main
         with pytest.raises(urllib.error.HTTPError) as excinfo:

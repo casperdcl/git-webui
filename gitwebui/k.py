@@ -689,8 +689,10 @@ function renderCommits() {
       el.oncontextmenu = e => { e.preventDefault(); e.stopPropagation();
         openRefMenu(e.clientX, e.clientY, el.dataset.ref, el.dataset.kind, !!el.dataset.head); }; }
 }
+const scrollRow = hash => document.querySelector(`#rows .row[data-hash="${hash}"]`)?.scrollIntoView({block: 'nearest'});  // no-op if filtered out
 async function select(hash, loc = null) {
   selected = hash; renderCommits();
+  if (loc) scrollRow(hash);  // 'Show source': reveal the source row if scrolled out of view
   detail = await getJSON('/commit/' + hash);
   const d = detail;
   let base = d.parents[0]; while (base in PSEUDO_JS) base = (await getJSON('/commit/' + base)).parents[0];
@@ -846,7 +848,7 @@ function moveSelection(delta, wrap = false) {
   if (wrap) i = (i + commits.length) % commits.length;
   else i = Math.max(0, Math.min(commits.length - 1, i));
   if (i !== cur) select(commits[i].hash);
-  document.querySelector(`#rows .row[data-hash="${commits[i].hash}"]`)?.scrollIntoView({block: 'nearest'}); }
+  scrollRow(commits[i].hash); }
 document.addEventListener('keydown', e => {  // ↑/↓ only; arrows inside inputs/Monaco belong to those
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
   const t = e.target;
