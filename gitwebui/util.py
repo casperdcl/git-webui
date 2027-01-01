@@ -89,10 +89,10 @@ SHEBANG = {
     'python': 'python', 'python3': 'python', 'bash': 'shell', 'sh': 'shell', 'zsh': 'shell',
     'node': 'javascript', 'ruby': 'ruby', 'perl': 'perl', 'php': 'php', 'lua': 'lua'}
 
-MONACO_VERSION = '0.52.2'
+MONACO_VERSION = '0.58.0'
 MONACO_URL = f'https://registry.npmjs.org/monaco-editor/-/monaco-editor-{MONACO_VERSION}.tgz'
-MONACO_SHA512 = ('GEQWEZmfkOGLdd3XK8ryrfWz3AIP8YymVXiPHEdewrUq7mh0qrKrfHLNCXcbB6sTnMLnOZ3zt'
-                 'SiKcciFUkIJwQ==')
+MONACO_SHA512 = (
+    'Lj5hlfT4zdM5GSG9VxTHslWnwibGBvO6d9Mq/+9zmb1CkTZnib4+uAZUKl1zg+tMHRgY2OGax6hHKZNBtldR1g==')
 
 
 def ensure_monaco():
