@@ -500,7 +500,7 @@ def is_binary(data):
 
 HTML = '''<!doctype html><title>git-webui-k</title><!-- # noqa: E501 -->
 <meta charset=utf-8>
-<style>[hidden]{display:none!important}:root{color-scheme:light dark}body{margin:0;font:14px system-ui;background:var(--bg,#fff);color:var(--fg,#111)}@media(prefers-color-scheme:dark){:root{--bg:#1e1e1e;--fg:#d4d4d4}}header{display:flex;gap:8px;padding:8px;align-items:center;flex-wrap:wrap}
+<style>[hidden]{display:none!important}:root{color-scheme:light dark}body{margin:0;font:14px Ubuntu,system-ui;background:var(--bg,#fff);color:var(--fg,#111)}@media(prefers-color-scheme:dark){:root{--bg:#1e1e1e;--fg:#d4d4d4}}header{display:flex;gap:8px;padding:8px;align-items:center;flex-wrap:wrap}
 main{display:flex;flex-direction:column;height:calc(100vh - 52px)}#commits{overflow:auto;border-bottom:1px solid #999;min-height:0}
 #hdiv{height:5px;cursor:row-resize;flex:0 0 auto;background:var(--pane,#eee);touch-action:none}#vdiv{width:5px;cursor:col-resize;flex:0 0 auto;background:var(--pane,#eee);touch-action:none}
 #rows{position:relative}#commits .row{display:flex;align-items:center;gap:5px;padding:0 6px 0 var(--gw,20px);height:24px;box-sizing:border-box;border-bottom:1px solid #9993;cursor:pointer;min-width:0}#commits .row.sel{background:#4da6ff55}#commits .row:hover{background:#8882}
@@ -512,13 +512,13 @@ main{display:flex;flex-direction:column;height:calc(100vh - 52px)}#commits{overf
 .bottom{display:flex;flex:1;min-height:0}#left{flex:1 1 auto;display:flex;flex-direction:column;border-right:1px solid #999;min-height:0;min-width:0}
 #right{flex:1;overflow:auto;min-height:0}#chead{padding:6px 10px;border-bottom:1px solid #999;white-space:pre-wrap;word-break:break-word}
 #chead .meta{font-size:12px;opacity:.8}#chead a{cursor:pointer;text-decoration:underline}
-#diffwrap{flex:1;overflow:auto;font:12px/1.5 ui-monospace,monospace;padding:6px 10px}
+#diffwrap{flex:1;overflow:auto;font:12px/1.5 "Ubuntu Mono",ui-monospace,monospace;padding:6px 10px}
 #diffwrap pre{margin:0}#diffwrap.wrap pre{white-space:pre-wrap;overflow-wrap:break-word}#diffwrap .add{color:#2e9e44}#diffwrap .del{color:#d11}#diffwrap .hunk{color:#36c}#diffwrap .head{font-weight:700}#diffwrap .meta{opacity:.7}
 #search{display:flex;gap:4px;align-items:center}#vbar{align-self:stretch;border-left:1px solid #999}
 input:disabled,select:disabled{opacity:.4}
 #monaco,#imgs{flex:1;min-height:0}.imgs{display:flex;gap:8px}#imgs figure{margin:0;flex:1;min-width:0}#imgs img{max-width:100%;border:1px solid #999}
 #files{list-style:none;margin:0;padding:0}#files li{padding:3px 8px;cursor:pointer}#files li.sel{background:#4da6ff55}#files li:hover{background:#8882}
-.st{font-family:ui-monospace,monospace;font-weight:700}.st-A{color:#2e9e44}.st-D{color:#d11}.st-M{color:#d80}.st-R{color:#36c}
+.st{font-family:"Ubuntu Mono",ui-monospace,monospace;font-weight:700}.st-A{color:#2e9e44}.st-D{color:#d11}.st-M{color:#d80}.st-R{color:#36c}
 #menu{position:fixed;z-index:9;background:var(--pane,#eee);border:1px solid #999;padding:4px;min-width:220px}
 #graph .conn{stroke:#000;stroke-width:1}@media(prefers-color-scheme:dark){#graph .conn{stroke:#666}:root{--pane:#2d2d2d}}#menu div{padding:4px 8px;cursor:pointer;white-space:nowrap}#menu div:hover{background:#4da6ff55}#menu div[aria-disabled=true]{opacity:.4;cursor:default}
 #status{margin-left:auto}</style>
@@ -699,7 +699,7 @@ async function select(hash, loc = null) {
   branches = base ? await getJSON('/branches/' + base) : [];  // root commit: no parent to branch-search
   $('chead').innerHTML = `<b>${esc(d.message.split('\\n')[0])}</b>\\n${esc(d.message.split('\\n').slice(1).join('\\n'))}\\n`
     + `<span class=meta>${d.committer.name ? `committer: ${esc(d.committer.name)} &lt;${esc(d.committer.email)}&gt; ${esc(d.committer.date)}` : ''}`
-    + `<br>commit: <span style="font-family:ui-monospace,monospace" title="${d.hash}">${short(d.hash)}</span> · parents: ${d.parents.map(p => byHash[p] ? `<a data-nav="${p}">${short(p)}</a>` : short(p)).join(', ') || '—'}`
+    + `<br>commit: <span style="font-family:'Ubuntu Mono',ui-monospace,monospace" title="${d.hash}">${short(d.hash)}</span> · parents: ${d.parents.map(p => byHash[p] ? `<a data-nav="${p}">${short(p)}</a>` : short(p)).join(', ') || '—'}`
     + ` · children: ${(children[hash] || []).map(p => byHash[p] ? `<a data-nav="${p}">${short(p)}</a>` : short(p)).join(', ') || '—'}</span>`
     + `<div class=meta>branches: ${branches.map(b => `<a data-tip="${b.tip}">${esc(b.name)}</a>`).join(', ') || '—'}${d.tags ? ` · follows: ${d.tags.follows ? `<a data-tip="${d.tags.follows.tip}">${esc(d.tags.follows.name)}</a>` : '—'} · precedes: ${d.tags.precedes ? `<a data-tip="${d.tags.precedes.tip}">${esc(d.tags.precedes.name)}</a>` : '—'}` : ''}</div>`;
   for (const a of $('chead').querySelectorAll('[data-nav]')) a.onclick = () => select(a.dataset.nav);

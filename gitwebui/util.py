@@ -183,7 +183,7 @@ VIEW_CONTROLS_HTML = '''<!-- # noqa: E501 -->
 <label><input type=checkbox id=opt-resize checked> Resize panes</label><button id=save-settings>Save settings</button>'''
 
 EDITOR_OPTS_JS = '''// # noqa: E501
-const editorOpts = () => ({automaticLayout: true, wordWrap: __WORD_WRAP__,
+const editorOpts = () => ({fontFamily: '"Ubuntu Mono", ui-monospace, monospace', automaticLayout: true, wordWrap: __WORD_WRAP__,
     diffWordWrap: __DIFF_WORD_WRAP__, minimap: {enabled: opts.minimap}, scrollbar: {vertical: opts.minimap ? 'hidden' : 'auto'},
     stickyScroll: {enabled: opts.sticky}, folding: __FOLDING__,
     bracketPairColorization: {enabled: __BRACKETS__}, lineNumbers: __LINE_NUMBERS__,

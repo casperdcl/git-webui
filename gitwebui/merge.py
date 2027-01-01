@@ -16,7 +16,7 @@ from .util import (EDITOR_OPTS_JS, EXIT_JS, HIDE_UNCHANGED_JS, MONACO_HEAD_JS, S
 
 HTML = '''<!doctype html><title>git-webui-merge</title><!-- # noqa: E501 -->
 <meta charset=utf-8>
-<style>[hidden]{display:none!important}:root{color-scheme:light dark}body{margin:0;font:14px system-ui;background:var(--bg,#fff);color:var(--fg,#111)}@media(prefers-color-scheme:dark){:root{--bg:#1e1e1e;--fg:#d4d4d4}}header{display:flex;gap:8px;padding:8px;align-items:center}
+<style>[hidden]{display:none!important}:root{color-scheme:light dark}body{margin:0;font:14px Ubuntu,system-ui;background:var(--bg,#fff);color:var(--fg,#111)}@media(prefers-color-scheme:dark){:root{--bg:#1e1e1e;--fg:#d4d4d4}}header{display:flex;gap:8px;padding:8px;align-items:center}
 main{display:flex;flex-direction:column;height:calc(100vh - 52px)}
 main>div{display:flex;flex-direction:column;border:1px solid #999;min-height:0}
 main h2{margin:0;padding:4px 8px;font-size:12px;background:var(--pane,#eee)}@media(prefers-color-scheme:dark){:root{--pane:#2d2d2d}}
