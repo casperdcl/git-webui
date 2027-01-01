@@ -527,8 +527,8 @@ input:disabled,select:disabled{opacity:.4}
 <select id=search-scope><option value=all>Commit</option><option value=message>↳ Message</option><option value=author>↳ Author</option><option value=committer>↳ Committer</option><option value=hash>↳ Hash</option><option value=refname>↳ Refname</option><option value=path>Path</option><option value=diff>diff</option></select>
 <label><input type=checkbox id=search-ci checked> Ignore case</label>
 <button id=search-btn>Search</button><span id=search-count></span></span>
-<label><input type=checkbox id=opt-all> All branches</label>
 <span id=vbar></span>
+<label><input type=checkbox id=opt-all> All branches</label>
 <label>Context <input type=number id=opt-context min=0 max=50 value=3></label>
 <label><input type=checkbox id=opt-ignore> Ignore space</label>
 <label><input type=checkbox id=opt-word> Word-diff</label>

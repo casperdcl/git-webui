@@ -7,8 +7,6 @@
 [![licence](https://img.shields.io/pypi/l/git-webui.svg?color=purple&logo=SPDX)](https://raw.githubusercontent.com/casperdcl/git-webui/main/LICENCE)
 [![sponsor](https://img.shields.io/badge/sponsor-FOSS-dc10ff.svg?logo=Contactless%20Payment)](https://cdcl.ml/sponsor)
 
-Browser-based tools.
-
 - runs on <http://127.0.0.1:44884> (no server, no build step)
   + works with [SSH port forwarding](https://man.openbsd.org/ssh#L)
   + works on [Termux](https://termux.dev)

@@ -12,7 +12,7 @@ repository = 'https://github.com/casperdcl/git-webui'
 name = 'git-webui'
 dynamic = ['version']
 authors = [{name = "Casper da Costa-Luis", email = 'casper.dcl@physics.org'}]
-description = "Browser-based git mergetool/difftool"
+description = "Browser-based git viewer/mergetool/difftool"
 readme = 'README.md'
 license = 'MPL-2.0'
 requires-python = '>=3.10'
